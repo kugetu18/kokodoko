@@ -6,10 +6,11 @@
 export const OPERATOR_NAME = 'KoKoどこ？ 運営者（個人）';
 
 /**
- * 問い合わせ先の URL（運営者の GitHub のプロフィールページ）。メールアドレスは載せない。
- * 公開リポジトリの Issue の URL などに替えるときは、この値だけを替える。
+ * 問い合わせ先の URL（公開リポジトリの Issue のページ）。メールアドレスは載せない。
+ * Issue は誰でも読めるので、本文に個人情報を書かないよう、ページの文面で案内している。
+ * 別の場所に替えるときは、この値と、ページの文面（policyContent.ts の問い合わせの節とリンクの文言）を揃えて替える。
  */
-export const CONTACT_URL = 'https://github.com/kugetu18';
+export const CONTACT_URL = 'https://github.com/kugetu18/kokodoko/issues';
 
 /**
  * 個別の削除依頼の扱い。守れるか分からない約束（必ず削除する、何日以内に対応する）は書かない。

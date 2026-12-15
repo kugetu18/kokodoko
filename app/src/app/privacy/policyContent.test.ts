@@ -156,6 +156,13 @@ describe('プライバシーポリシーの本文', () => {
     expect(POLICY_SECTIONS.filter((s) => s.showContactLink).map((s) => s.id)).toEqual(['contact']);
   });
 
+  it('問い合わせの節は、Issue が誰でも読めることと、個人情報を書かないことを案内する', () => {
+    const text = section('contact').paragraphs.join('');
+    expect(text).toContain('Issue');
+    expect(text).toContain('誰でも読める');
+    expect(text).toContain('個人情報');
+  });
+
   it('削除の方針の節は、自動削除と個別依頼の方針の両方を載せる', () => {
     expect(section('deletion').paragraphs).toContain(DELETION_POLICY);
   });
@@ -164,7 +171,7 @@ describe('プライバシーポリシーの本文', () => {
     expect(POLICY_INTRO).toContain(OPERATOR_NAME);
     expect(allText).not.toMatch(/未定/);
     expect(allText).not.toMatch(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
-    expect(CONTACT_URL).toMatch(/^https:\/\/github\.com\/[A-Za-z0-9-]+$/);
+    expect(CONTACT_URL).toMatch(/^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/issues$/);
   });
 
   it('削除の方針に、守れるか分からない約束（必ず・何日以内）を書かない', () => {

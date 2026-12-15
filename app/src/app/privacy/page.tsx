@@ -59,7 +59,7 @@ export default function PrivacyPage() {
                   rel="noopener noreferrer"
                   className="inline-block text-blue-600 hover:underline"
                 >
-                  運営者の GitHub プロフィールページ（新しいタブで開きます）
+                  お問い合わせ用の GitHub Issue のページ（新しいタブで開きます）
                 </a>
               </p>
             ) : null}

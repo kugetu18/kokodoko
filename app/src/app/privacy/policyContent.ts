@@ -123,7 +123,9 @@ export const POLICY_SECTIONS: readonly PolicySection[] = [
   {
     id: 'contact',
     title: 'お問い合わせ',
-    paragraphs: ['お問い合わせは、運営者の GitHub のプロフィールページからご連絡ください。'],
+    paragraphs: [
+      'お問い合わせは、GitHub の Issue からご連絡ください。Issue は誰でも読めるので、メールアドレスなどの個人情報や、ご自身の質問の内容は書かないでください。',
+    ],
     showContactLink: true,
   },
 ];
