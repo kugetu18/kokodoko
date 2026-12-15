@@ -1,0 +1,61 @@
+{
+  "name": "kokodoko-app",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint . --max-warnings 0",
+    "lint:fix": "eslint . --fix",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "typecheck": "tsc --noEmit",
+    "eval:chat": "node scripts/eval-chat/cli.mjs",
+    "knowledge:reindex": "node scripts/reindex-knowledge/cli.mjs",
+    "eval:knowledge": "node scripts/eval-knowledge/cli.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.133.0",
+    "@google-cloud/storage": "^8.4.0",
+    "@google/genai": "^1.50.1",
+    "firebase-admin": "^14.5.0",
+    "google-auth-library": "^11.3.1",
+    "minisearch": "^7.2.0",
+    "next": "^15.5.18",
+    "openai": "^7.32.0",
+    "qrcode": "^1.5.4",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "sharp": "0.35.5"
+  },
+  "devDependencies": {
+    "@eslint/eslintrc": "^3.3.7",
+    "@eslint/js": "^9.39.5",
+    "@types/node": "^22.20.4",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^18.2.45",
+    "@types/react-dom": "^18.2.18",
+    "@vitest/coverage-v8": "^5.0.3",
+    "@vitest/eslint-plugin": "^1.6.27",
+    "autoprefixer": "^10.4.16",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^15.5.27",
+    "postcss": "^8.4.32",
+    "tailwindcss": "^3.4.1",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.71.0",
+    "vite": "^8.3.1",
+    "vitest": "^5.0.3"
+  },
+  "overrides": {
+    "next": {
+      "postcss": "^8.5.31"
+    }
+  }
+}

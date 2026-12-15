@@ -1,0 +1,31 @@
+# Terraform の作業ディレクトリ（プロバイダのバイナリなど）
+.terraform/
+
+# 状態ファイルとそのバックアップ（リソースの属性が入るため、GCS の backend にだけ置く）
+*.tfstate*
+
+# 変数の実値（プロジェクト ID などを入れるため。見本は terraform.tfvars.example）
+*.tfvars
+*.tfvars.json
+
+# クラッシュ時のログ
+crash.log
+crash.*.log
+
+# 手元専用のファイル（エディタ・エージェント用の設定や作業用ディレクトリ）
+CLAUDE.md
+_*
+
+# plan の出力（変数の実値やリソースの属性が入るため）
+*.tfplan
+tfplan
+
+# 手元で設定を上書きするファイル
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Terraform CLI の設定（手元の認証情報やキャッシュの場所が入りうるため）
+.terraformrc
+terraform.rc

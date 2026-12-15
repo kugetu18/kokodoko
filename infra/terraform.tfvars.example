@@ -1,0 +1,31 @@
+# このファイルを terraform.tfvars にコピーして値を入れる（terraform.tfvars は git 管理しない）。
+
+project_id        = "<PROJECT_ID>"
+github_repository = "<GITHUB_OWNER>/<GITHUB_REPOSITORY>"
+
+# 所有者の数値 ID。https://api.github.com/users/<GITHUB_OWNER> の id で調べる。
+github_repository_owner_id = "<GITHUB_OWNER_ID>"
+
+# リポジトリの数値 ID。`gh api repos/<GITHUB_OWNER>/<GITHUB_REPOSITORY> --jq .id` で調べる。
+# デプロイのワークフローを動かすリポジトリ（デプロイ元）の値を入れる。ほかのリポジトリ（たとえば公開用の写し）の値を入れると、デプロイが認証の段で止まる。
+github_repository_id = "<GITHUB_REPOSITORY_ID>"
+
+# 管理画面の Google ログイン。
+# app_origin は https:// で始め、末尾のスラッシュとパスは付けない。
+app_origin = "https://<APP_HOST>"
+# OAuth クライアントは Google Cloud コンソールで手作りする（Web アプリケーション）。
+admin_oauth_client_id = "<CLIENT_ID>.apps.googleusercontent.com"
+# ログインを許可するメールアドレス（1 件以上）。
+admin_allowed_emails = ["<ADMIN_EMAIL>"]
+
+# 任意。未指定なら variables.tf の既定値を使う。
+# region          = "asia-northeast1"
+# llm_model       = "gemini-3.5-flash-lite"
+# embedding_model = "gemini-embedding-001"
+# 費用の見積もりの表示にだけ使う（請求には影響しない）。単価は 100 万トークンあたりの米ドル。
+# llm_model を変えたら単価も見直す。為替（1 米ドルあたりの円）は目安。
+# llm_price_input_per_m_usd        = 0.30
+# llm_price_output_per_m_usd       = 2.50
+# llm_price_cached_input_per_m_usd = 0.03
+# llm_price_cache_write_per_m_usd  = 0.30
+# cost_estimate_usd_jpy            = 160

@@ -1,0 +1,21 @@
+# 依存関係
+node_modules/
+
+# Next.js / TypeScript のビルド成果物
+.next/
+out/
+*.tsbuildinfo
+
+# 環境変数（例示ファイルのみ追跡可）
+.env
+.env.*
+!.env.example
+
+# Firebase
+.firebase/
+.firebaserc
+
+# OS / ログ / カバレッジ
+.DS_Store
+*.log
+coverage/

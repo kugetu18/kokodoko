@@ -1,0 +1,140 @@
+/*
+ * 紹介ページ（/）だけの見た目と動き。
+ *
+ * - 名前がこのファイルの中に閉じるよう CSS Modules にしている（全体用の globals.css を触らずに済む）。
+ * - 色は globals.css の :root にある製品の色（--brand-*）を使い、値をここに書かない。
+ * - 動きは CSS だけで付ける（JavaScript を使わない）。
+ * - 動く見本は、素の状態（動きなし）を「最後の場面」（質問が入力済み・ピンが立った・答えが出た）にしておき、
+ *   動きの途中でだけ隠す。こうすると「動きを減らす」設定で動きを止めたとき、最後の場面のまま止まる。
+ */
+
+/* ---------- はじめの節の背景：ロゴの 4 色の丸がゆっくり浮かぶ（飾り） ---------- */
+.bubble {
+  position: absolute;
+  border-radius: 9999px;
+  opacity: 0.22;
+  animation: bubble-float 14s ease-in-out infinite alternate;
+}
+.bubbleOrange { background: var(--brand-orange); }
+.bubbleAqua { background: var(--brand-aqua); animation-delay: -4s; }
+.bubblePink { background: var(--brand-pink); animation-delay: -8s; }
+.bubbleGreen { background: var(--brand-green); opacity: 0.1; animation-delay: -11s; }
+
+@keyframes bubble-float {
+  from { transform: translate(0, 0); }
+  to { transform: translate(12px, -28px); }
+}
+
+/* ---------- できることのカード：開いたときに 1 回だけ、少しずつずれて浮き上がる ---------- */
+/* 画面に入ったときではなく、ページを開いたときに動く（画面に入ったかを知るには JavaScript が要るため） */
+.rise {
+  animation: rise 0.6s ease-out both;
+  animation-delay: calc(var(--rise-order, 0) * 120ms + 200ms);
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ---------- 動く見本（スマートフォンの枠） ---------- */
+/* 1 周 9 秒。すべての要素が同じ長さで同時に始まるので、ずれずに揃って繰り返す。
+   周期の中の割合: 12〜32% 質問が 1 文字ずつ出る / 36〜43% ピン① / 40〜47% ピン② /
+   47〜54% 答えのカードが上がる / 92〜98% 消えて初めに戻る */
+.phone {
+  --demo-cycle: 9s;
+}
+
+/* 質問の文字：幅を 0 から「文字数 × 1em」へ文字数ぶんの段で伸ばし、1 文字ずつ出るように見せる。
+   全角の 1 文字はほぼ 1em 幅なので、段の数と文字数を合わせると 1 段で 1 文字ずつ出る。
+   最後は同じ段で縮め、1 文字ずつ消してから初めに戻る */
+.typed {
+  display: inline-block;
+  overflow: hidden;
+  white-space: nowrap;
+  vertical-align: bottom;
+  width: calc(var(--demo-chars) * 1em);
+  animation: demo-type var(--demo-cycle) steps(var(--demo-chars), end) infinite;
+}
+
+@keyframes demo-type {
+  0%, 12% { width: 0; }
+  32%, 94% { width: calc(var(--demo-chars) * 1em); }
+  98%, 100% { width: 0; }
+}
+
+/* 入力中の印（縦線）。動いている間だけ点滅し、素の状態（止めたとき）は出さない */
+.caret {
+  display: inline-block;
+  width: 1.5px;
+  height: 1.1em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: var(--brand-green);
+  opacity: 0;
+  animation: demo-caret var(--demo-cycle) step-end infinite;
+}
+
+/* step-end なので、各時点の値を次の時点まで保つ（ぱっと点いて、ぱっと消える）。
+   入力の前に 1 回点滅し、入力中は点いたまま、入力の後に 1 回点滅して消える */
+@keyframes demo-caret {
+  0% { opacity: 1; }
+  4% { opacity: 0; }
+  8% { opacity: 1; }
+  32% { opacity: 1; }
+  35% { opacity: 0; }
+  38% { opacity: 1; }
+  41%, 100% { opacity: 0; }
+}
+
+/* 番号のピン：地図と同じ大きさの層ごと出し入れする。拡大縮小の支点は、層の style でピンの先端に合わせる
+   （ピンの部品は自分の位置決めに transform を使っているので、部品そのものには動きを当てない） */
+.pinLayer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+/* 動きの名前はカスタムプロパティに入れず、ここに直接書く（CSS Modules は animation の中の名前だけを
+   このファイル用の名前に書き換えるので、カスタムプロパティに入れた名前は書き換わらず動かない） */
+.pin1 { animation: demo-pin-1 var(--demo-cycle) ease-out infinite; }
+.pin2 { animation: demo-pin-2 var(--demo-cycle) ease-out infinite; }
+
+@keyframes demo-pin-1 {
+  0%, 36% { opacity: 0; transform: scale(0.4); }
+  40% { opacity: 1; transform: scale(1.12); }
+  43%, 92% { opacity: 1; transform: scale(1); }
+  97%, 100% { opacity: 0; transform: scale(1); }
+}
+@keyframes demo-pin-2 {
+  0%, 40% { opacity: 0; transform: scale(0.4); }
+  44% { opacity: 1; transform: scale(1.12); }
+  47%, 92% { opacity: 1; transform: scale(1); }
+  97%, 100% { opacity: 0; transform: scale(1); }
+}
+
+/* 答えのカード：下から上がり、最後に薄くなって消える */
+.answer {
+  animation: demo-answer var(--demo-cycle) ease-out infinite;
+}
+
+@keyframes demo-answer {
+  0%, 47% { opacity: 1; transform: translateY(110%); }
+  54%, 92% { opacity: 1; transform: translateY(0); }
+  98% { opacity: 0; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(110%); }
+}
+
+/* ---------- 動きを減らす設定 ---------- */
+/* 動きをすべて止める。見本は素の状態（最後の場面）で止まり、カードは最初から出たまま。
+   入力中の印は素の状態で見えないので、止めると出ない */
+@media (prefers-reduced-motion: reduce) {
+  .bubble,
+  .rise,
+  .typed,
+  .caret,
+  .pin1,
+  .pin2,
+  .answer {
+    animation: none;
+  }
+}

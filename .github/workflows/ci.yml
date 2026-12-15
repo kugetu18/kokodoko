@@ -1,0 +1,583 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+  # Deploy ワークフローから呼ばれる（デプロイは CI が通ったときだけ動く）
+  workflow_call:
+
+# 同じ PR への連続 push では古い実行を取り消す。main への push は全コミットの結果を残すため取り消さない。
+# ほかのワークフロー（Deploy）から呼ばれると、github.workflow は呼ぶ側の名前になるので、group は「Deploy-<ref>」になり、単独の CI とは別の group になる。
+# group を固定の文字列にしない（単独の CI と同じ group になると、待機中の取り消しでデプロイの関門になる CI が消える）。
+# デプロイ側の group（deploy-production）と同じにもしない（呼ぶ側と同じ group だと、デッドロックで取り消される）
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  quality-gates:
+    name: typecheck / lint / test / build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        # Next.js 本体は app/ 配下。run ステップのみに効く（uses ステップの入力はリポジトリルート基準）
+        working-directory: app
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          # 本番（app/Dockerfile の Node 22）に合わせて 22 系に固定する。
+          # engines.node は ">=22.18" で上限が無いため node-version-file は使わない
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm run test:coverage
+
+      # 環境変数・GCP 認証情報は不要（env.ts は getter で遅延評価、全ページ force-dynamic、
+      # Route Handler は Next 15 で既定動的）。ここで失敗する場合はビルド時に実行時設定へ依存し始めた可能性がある
+      - name: Build
+        run: npm run build
+
+  # quality-gates と並列。Dockerfile の誤りをデプロイ時に初めて知ることのないよう、PR の時点でビルドして起動を確認する
+  container:
+    name: docker build / health
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Build image
+        run: docker build -t kokodoko-app:ci app
+
+      # ナレッジ検索の分かち書きは Intl.Segmenter('ja') に依存する。small-icu だと ja の分割が機能しないため、
+      # 実行イメージ（node:22-bookworm-slim）の Node が full-icu であることをここで確かめる
+      # 基底イメージの ENTRYPOINT（docker-entrypoint.sh）は引数をそのまま exec するので、`node -e ...` を渡せば CMD が置き換わって実行される（USER は node）
+      - name: Check Intl.Segmenter (ja)
+        run: |
+          docker run --rm kokodoko-app:ci node -e '
+            const text = "駐車場の料金はいくらですか";
+            console.log("node=" + process.versions.node + " icu=" + process.versions.icu);
+            // ja ロケールが使えること
+            if (!Intl.Segmenter.supportedLocalesOf(["ja"]).includes("ja")) {
+              console.error("Intl.Segmenter does not support ja");
+              process.exit(1);
+            }
+            // 語として分割できること（ICU の版の差を許すため完全一致にはせず、語数と「料金」の有無だけを見る）
+            const words = [...new Intl.Segmenter("ja", { granularity: "word" }).segment(text)]
+              .filter((s) => s.isWordLike)
+              .map((s) => s.segment);
+            console.log("words=" + JSON.stringify(words));
+            if (words.length < 4 || !words.includes("料金")) {
+              console.error("unexpected segmentation (need >= 4 words including 料金)");
+              process.exit(1);
+            }
+          '
+
+      # 管理者が登録した画像は、サーバーで sharp（ネイティブの部品 libvips を含む）を使って WebP に変換する。
+      # 実行イメージは standalone の成果物だけなので、sharp とネイティブの部品がそこに入っていないと、本番で登録が全部失敗する。
+      # 本番に出る前に、ビルドしたイメージの中で sharp を読み込み、PNG を作って読み直し、WebP に書き出せることを確かめる。
+      # 失敗時は原因（読み込めない・書き出せない・中身が WebP でない）を出して exit 1。--rm で使い捨てなので、出力がそのままログになる。
+      # sharp 自身の時間切れ（20 秒）と、手順の時間切れ（2 分）で、止まったままにならないようにする
+      - name: Check sharp can write WebP
+        timeout-minutes: 2
+        run: |
+          docker run --rm kokodoko-app:ci node -e '
+            let sharp;
+            try {
+              sharp = require("sharp");
+            } catch (error) {
+              console.error("cannot load sharp in the image: " + error.message);
+              process.exit(1);
+            }
+            console.log("sharp=" + sharp.versions.sharp + " vips=" + sharp.versions.vips + " from " + require.resolve("sharp"));
+            (async () => {
+              // 4×4 の半透明の PNG を作り、それを読み直して WebP に書き出す（PNG の読み込みと WebP の書き出しの両方を通す）
+              const png = await sharp({ create: { width: 4, height: 4, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 0.5 } } })
+                .png()
+                .toBuffer();
+              const webp = await sharp(png).webp({ quality: 80 }).timeout({ seconds: 20 }).toBuffer();
+              // 先頭が "RIFF" で、8 バイト目からが "WEBP" であること
+              if (webp.toString("latin1", 0, 4) !== "RIFF" || webp.toString("latin1", 8, 12) !== "WEBP") {
+                console.error("output is not a WebP file");
+                process.exit(1);
+              }
+              const meta = await sharp(webp).metadata();
+              console.log("webp bytes=" + webp.length + " format=" + meta.format + " size=" + meta.width + "x" + meta.height + " alpha=" + meta.hasAlpha);
+              if (meta.format !== "webp" || meta.width !== 4 || meta.height !== 4 || !meta.hasAlpha) {
+                console.error("unexpected WebP output");
+                process.exit(1);
+              }
+            })().catch((error) => {
+              console.error("sharp failed to convert an image: " + error.message);
+              process.exit(1);
+            });
+          '
+
+      - name: Start container
+        run: docker run -d --name app -p 8080:8080 kokodoko-app:ci
+
+      # 環境変数なしで 200 になること（DB・LLM・env に触れない）と、応答がキャッシュされない（Cache-Control: no-store）こと
+      - name: Check /api/health
+        run: |
+          # Node が待ち受けを始める前は reset（56）になり curl の --retry では拾えないため、自前ループで最大 30 秒待つ
+          ok=0
+          for i in $(seq 1 30); do
+            # 成功したらヘッダーを保存してループを抜ける
+            if curl -fsS -D - -o /dev/null http://localhost:8080/api/health > health-headers.txt; then
+              ok=1
+              break
+            fi
+            # 失敗したら 1 秒待って再試行
+            sleep 1
+          done
+          # 30 回失敗したらコンテナのログを出して明示的に失敗させる（パイプを使わないので終了コードは隠れない）
+          if [ "${ok}" -ne 1 ]; then
+            docker logs app
+            exit 1
+          fi
+          # 応答ヘッダーが no-store であること
+          grep -i 'cache-control: no-store' health-headers.txt
+          # ステータスが HTTP 200 であること
+          grep -E '^HTTP/[0-9.]+ 200' health-headers.txt
+
+      # middleware が Node ランタイムで standalone のイメージでも動くことと、認証の設定（管理画面の Google ログイン用の環境変数）が無い本番は閉じる（503）ことを確かめる。
+      # 閉じるのは保護のパス（管理画面と、その配下の全 QR の一覧）。トップ（/）は公開の紹介ページなので、設定が無くても閉じない（次の手順で 200 を確かめる）。
+      # 503 は curl -f だと失敗扱いになるので、-w でステータスだけを取り出して比べる。時間切れで止まらないよう、接続 5 秒・全体 30 秒で打ち切る
+      - name: Check auth is closed without auth settings
+        run: |
+          for path in /admin /admin/anchors; do
+            code="$(curl -sS --connect-timeout 5 --max-time 30 -o /dev/null -w '%{http_code}' "http://localhost:8080${path}")"
+            echo "${path} -> ${code}"
+            test "${code}" = "503"
+          done
+
+      # 認証の設定を渡したコンテナで、Google ログインへの誘導とセッションの検証が効くことを確かめる。
+      # 値はすべて CI 専用のダミー（秘密ではない）。Google には接続しない（ログイン開始の応答が返す転送先の URL を見るだけ）。
+      # APP_ORIGIN はこのジョブがコンテナを公開するポート（8081）に合わせる
+      - name: Start container with auth settings
+        run: |
+          docker run -d --name app-auth -p 8081:8080 \
+            -e APP_ORIGIN=http://localhost:8081 \
+            -e ADMIN_ALLOWED_EMAILS=admin@example.com \
+            -e ADMIN_OAUTH_CLIENT_ID=ci-dummy-client-id \
+            -e ADMIN_OAUTH_CLIENT_SECRET=ci-dummy-client-secret \
+            -e ADMIN_SESSION_SECRET=ci-dummy-session-secret-0123456789abcdef \
+            kokodoko-app:ci
+
+      - name: Check Google login protection
+        run: |
+          origin="http://localhost:8081"
+          session_secret="ci-dummy-session-secret-0123456789abcdef"
+          login_location="${origin}/auth/login?next=%2Fadmin"
+
+          status_of() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
+          location_of() { curl -sS -D - -o /dev/null "$@" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p'; }
+          # セッション Cookie の値 v1.<ペイロード>.<署名> を作る。ペイロードは base64url の JSON、
+          # 署名は鍵をセッション秘密、メッセージを "session.v1." + ペイロードとする HMAC-SHA256 の base64url
+          # 引数: 1 = 署名の鍵, 2 = メールアドレス
+          session_cookie() {
+            node -e '
+              const { createHmac } = require("node:crypto");
+              const [secret, email] = process.argv.slice(1);
+              const iat = Math.floor(Date.now() / 1000);
+              const payload = Buffer.from(
+                JSON.stringify({ v: 1, email, iat, exp: iat + 43200 })
+              ).toString("base64url");
+              const signature = createHmac("sha256", secret)
+                .update("session.v1." + payload)
+                .digest("base64url");
+              process.stdout.write("v1." + payload + "." + signature);
+            ' "$1" "$2"
+          }
+
+          # 起動を待つ（/api/health は公開なので認証なしで 200 になる）
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS -o /dev/null "${origin}/api/health"; then
+              ok=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "${ok}" -ne 1 ]; then
+            docker logs app-auth
+            exit 1
+          fi
+
+          # 未ログインの保護ページは、APP_ORIGIN 基準のログイン開始 URL への 307 になる
+          code="$(status_of "${origin}/admin")"
+          location="$(location_of "${origin}/admin")"
+          echo "/admin -> ${code} ${location}"
+          test "${code}" = "307"
+          test "${location}" = "${login_location}"
+
+          # Location は Host ヘッダーから作らない（偽の Host を付けても同じ）
+          code="$(status_of -H 'Host: evil.example' "${origin}/admin")"
+          location="$(location_of -H 'Host: evil.example' "${origin}/admin")"
+          echo "/admin with spoofed Host -> ${code} ${location}"
+          test "${code}" = "307"
+          test "${location}" = "${login_location}"
+
+          # 未ログインの更新系 API は 401
+          code="$(status_of -X POST -H 'Content-Type: application/json' -d '{}' "${origin}/api/areas")"
+          echo "POST /api/areas -> ${code}"
+          test "${code}" = "401"
+
+          # ログイン開始は Google の認可 URL への 302。redirect_uri は APP_ORIGIN + /auth/callback を URL エンコードしたもの
+          code="$(status_of "${origin}/auth/login")"
+          location="$(location_of "${origin}/auth/login")"
+          echo "/auth/login -> ${code} ${location}"
+          test "${code}" = "302"
+          case "${location}" in
+            "https://accounts.google.com/o/oauth2/v2/auth?"*) ;;
+            *) echo "unexpected authorization URL"; exit 1 ;;
+          esac
+          echo "${location}" | grep -E '[?&]redirect_uri=http%3A%2F%2Flocalhost%3A8081%2Fauth%2Fcallback(&|$)'
+
+          # 内部の再帰呼び出しを示すヘッダーを外から付けても middleware を飛ばせない（307 のまま）こと。
+          # 古い Next にはこのヘッダーで middleware を素通りできる脆弱性があったので、版を下げたときに気づけるようにする
+          for value in 'middleware' 'middleware:middleware:middleware:middleware:middleware'; do
+            code="$(status_of -H "x-middleware-subrequest: ${value}" "${origin}/admin")"
+            location="$(location_of -H "x-middleware-subrequest: ${value}" "${origin}/admin")"
+            echo "x-middleware-subrequest=${value} -> ${code} ${location}"
+            test "${code}" = "307"
+            test "${location}" = "${login_location}"
+          done
+
+          # 改ざんしたセッション Cookie は通さない（ログイン開始へ 307）。
+          # 別の鍵で署名したものと、正しい Cookie の署名の先頭 1 文字を書き換えたものを試す
+          # （末尾の文字は base64url の余りのビットだけが変わる場合があり、復号結果が同じになりうるため先頭を使う）
+          valid_cookie="$(session_cookie "${session_secret}" admin@example.com)"
+          wrong_key_cookie="$(session_cookie "another-dummy-session-secret-0123456789" admin@example.com)"
+          signature="${valid_cookie##*.}"
+          if [ "${signature:0:1}" = "A" ]; then swapped="B"; else swapped="A"; fi
+          tampered_cookie="${valid_cookie%.*}.${swapped}${signature:1}"
+          for cookie in "${wrong_key_cookie}" "${tampered_cookie}"; do
+            code="$(status_of -b "kokodoko_session=${cookie}" "${origin}/__auth_probe")"
+            echo "/__auth_probe with invalid session -> ${code}"
+            test "${code}" = "307"
+          done
+
+          # 正しいセッション Cookie なら middleware を通り、ルートの無いパスは 404 になる。
+          # /admin は Firestore を読むので使わない（ルートの無いパスはデータに触れない）
+          code="$(status_of -b "kokodoko_session=${valid_cookie}" "${origin}/__auth_probe")"
+          echo "/__auth_probe with valid session -> ${code}"
+          test "${code}" = "404"
+
+      # プライバシーポリシー（/privacy）が、認証を設定した本番のコンテナで、ログインなしで開けること。
+      # 検索エンジンに載ってよいページなので、検索に載せない指定（noindex）が付かないことも確かめる。
+      # 公開は完全一致だけなので、似たパスはログインへ転送される（307）ことも確かめる。
+      # このページはデータ保存に触れないので、GCP の設定なしで描画できる。
+      # 来館者画面（/g/<ID>）の noindex は、ここでは確かめない。本番のイメージは NODE_ENV=production 固定で、
+      # テスト用のデータ保存（DATA_STORE=memory）を選べず、GCP なしでは /g/<ID> が 500 になる。500 の応答にも
+      # Next 自身が noindex を付けるので、確かめても意味がない（来館者画面の noindex は単体テストが担う）
+      - name: Check privacy policy page
+        run: |
+          origin="http://localhost:8081"
+
+          # 起動を待つ。回数ではなく実時間（SECONDS）で 30 秒を上限にし、1 回の curl は接続 2 秒・全体 5 秒で打ち切る
+          ok=0
+          deadline=$((SECONDS + 30))
+          while [ "${SECONDS}" -lt "${deadline}" ]; do
+            if curl -fsS --connect-timeout 2 --max-time 5 -o /dev/null "${origin}/api/health"; then
+              ok=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "${ok}" -ne 1 ]; then
+            echo "container did not become healthy within 30 seconds"
+            docker logs app-auth
+            exit 1
+          fi
+
+          # ログインなし（Cookie なし）で 200。curl 自体の失敗（時間切れ・接続失敗）は確かめられなかったことなので、ログを出して落とす
+          curl_status=0
+          code="$(curl -sS --connect-timeout 5 --max-time 30 -o privacy-body.html -w '%{http_code}' "${origin}/privacy")" || curl_status=$?
+          if [ "${curl_status}" -ne 0 ]; then
+            echo "could not get a response from /privacy (curl exit ${curl_status})"
+            docker logs app-auth
+            exit 1
+          fi
+          echo "/privacy -> ${code}"
+          test "${code}" = "200"
+
+          # 本文にページの題があること
+          grep -qF 'プライバシーポリシー' privacy-body.html
+
+          # robots の指定（noindex）が付いていないこと
+          if grep -qi 'noindex' privacy-body.html; then
+            echo "/privacy must not have noindex"
+            exit 1
+          fi
+
+          # 似たパスは公開されず、ログインへ 307 で転送される
+          for path in /privacy/xxx /privacyabc; do
+            curl_status=0
+            code="$(curl -sS --connect-timeout 5 --max-time 30 -o /dev/null -w '%{http_code}' "${origin}${path}")" || curl_status=$?
+            if [ "${curl_status}" -ne 0 ]; then
+              echo "could not get a response from ${path} (curl exit ${curl_status})"
+              docker logs app-auth
+              exit 1
+            fi
+            echo "${path} -> ${code}"
+            test "${code}" = "307"
+          done
+
+      # 紹介ページ（/）が、ログインなしで開けて、SNS で共有されたときの指定が正しく出ることを確かめる。
+      # 検索エンジンに載ってよいページなので、検索に載せない指定（noindex）が付かないことも確かめる。
+      #
+      # 1. GCP の設定も認証の設定も無いコンテナ（app）で 200。このページはデータ保存にも AI にも認証の設定にも触れない作りなので、
+      #    触れていれば必須の環境変数が無くて 500 や 503 になる。公開元 URL（APP_ORIGIN）も無いので、SNS 用の URL の指定（og:url）は出ない。
+      #    保護のパスが閉じていることは、前の手順で確かめている。
+      # 2. 認証の設定を渡したコンテナ（app-auth。APP_ORIGIN は http://localhost:8081）で次を確かめる。
+      #    - og:url が APP_ORIGIN から作った値になっている。ビルドは環境変数なしで行うので、ビルド時の値で固まっていれば一致しない
+      #    - 一覧に無い User-Agent（curl の既定）で取っても、og:url と og:image が </head> より前にある。
+      #      要求のたびに描くページは、SNS 用の指定が本文の後ろに流し込まれ、<head> の外に出ることがある。
+      #      その場合 SNS の取得ロボットには読めないので、本文のどこかにあるだけでは合格にしない
+      #    - og:image は APP_ORIGIN 配下の /_next/static/media/ で始まり、その URL が 200 の画像（image/png）で返る
+      #    - 偽の Host と X-Forwarded-Host（evil.example）を付けて取っても、200 で、og:url・canonical・og:image が APP_ORIGIN のままで、
+      #      本文のどこにも偽のホスト名が現れない。ここまでの確認は、要求先のホストと APP_ORIGIN がどちらも localhost:8081 なので、
+      #      要求のホストから URL を作る退行をしても通ってしまうため。入口の処理（middleware）は公開のパスでホストを検査せず、
+      #      そのまま通すので、偽の Host でも 200 になる（保護のパスの転送先だけが、ホストでなく APP_ORIGIN から作られる）
+      #    - POST / は 401。公開は読み取りだけで、別のメソッドは保護のまま
+      #    - /admin/anchors（全 QR の一覧）はログインへ 307。公開が / の完全一致だけで、配下に広がっていないことの確認になる
+      # コンテナは直前の手順で起動と応答を確かめ済み。curl はすべて接続 5 秒・全体 30 秒で打ち切る
+      - name: Check landing page
+        run: |
+          # 引数: 1 = コンテナ名（失敗時にログを出す）、2 = 保存名、3 以降 = curl への追加の引数（最後が URL）。
+          # ステータスは変数 code に入れ、本文を「保存名.body」、ヘッダーを「保存名.headers」に残す。
+          # curl 自体の失敗（時間切れ・接続失敗）は確かめられなかったことなので、ログを出して落とす
+          fetch() {
+            local container="$1" name="$2"
+            shift 2
+            local curl_status=0
+            code="$(curl -sS --connect-timeout 5 --max-time 30 -o "${name}.body" -D "${name}.headers" -w '%{http_code}' "$@")" || curl_status=$?
+            if [ "${curl_status}" -ne 0 ]; then
+              echo "could not get a response from ${*: -1} (curl exit ${curl_status})"
+              docker logs "${container}"
+              exit 1
+            fi
+          }
+
+          # --- 1. GCP の設定も認証の設定も無いコンテナ ---
+          fetch app landing-bare http://localhost:8080/
+          echo "/ (no settings) -> ${code}"
+          test "${code}" = "200"
+
+          # 題があること
+          grep -qF '<title>KoKoどこ？' landing-bare.body
+
+          # robots の指定（noindex）が付いていないこと
+          if grep -qi 'noindex' landing-bare.body; then
+            echo "/ must not have noindex"
+            exit 1
+          fi
+
+          # 公開元 URL が無いときは、SNS 用の URL を出さない（要求の Host から作らない）
+          if grep -qF 'og:url' landing-bare.body; then
+            echo "/ must not have og:url when APP_ORIGIN is not set"
+            exit 1
+          fi
+
+          # --- 2. 認証の設定を渡したコンテナ ---
+          origin="http://localhost:8081"
+
+          fetch app-auth landing-auth "${origin}/"
+          echo "/ (auth settings) -> ${code}"
+          test "${code}" = "200"
+
+          if grep -qi 'noindex' landing-auth.body; then
+            echo "/ must not have noindex"
+            exit 1
+          fi
+
+          # og:url が、実行時の APP_ORIGIN から作った値になっていること
+          if ! grep -qF 'property="og:url" content="http://localhost:8081/"' landing-auth.body; then
+            echo "og:url is not built from APP_ORIGIN at run time"
+            exit 1
+          fi
+
+          # og:url と og:image が </head> より前にあること（</head> が無ければ、それ自体が失敗）
+          html="$(cat landing-auth.body)"
+          if [[ "${html}" != *'</head>'* ]]; then
+            echo "no </head> found in /"
+            exit 1
+          fi
+          head_part="${html%%</head>*}"
+          for marker in 'property="og:url" content="http://localhost:8081/"' 'property="og:image" content="http://localhost:8081/_next/static/media/'; do
+            if [[ "${head_part}" != *"${marker}"* ]]; then
+              echo "missing before </head>: ${marker}"
+              exit 1
+            fi
+          done
+
+          # og:image の URL を取り出し、取得できて画像（image/png）であること
+          image_url="$(grep -o 'property="og:image" content="[^"]*"' landing-auth.body | head -n 1 | sed 's/^property="og:image" content="//; s/"$//')"
+          echo "og:image -> ${image_url}"
+          case "${image_url}" in
+            "${origin}/_next/static/media/"*) ;;
+            *)
+              echo "og:image must start with ${origin}/_next/static/media/"
+              exit 1
+              ;;
+          esac
+          fetch app-auth landing-og-image "${image_url}"
+          echo "og:image fetch -> ${code}"
+          test "${code}" = "200"
+          tr -d '\r' < landing-og-image.headers | grep -qi '^content-type: image/png'
+
+          # 偽の Host と X-Forwarded-Host を付けて取っても、URL は APP_ORIGIN から作られたままで、偽のホスト名は本文のどこにも現れないこと。
+          # og:url・canonical・og:image が無いときも失敗にする（無いと、偽のホスト名が入らないだけで通ってしまうため）
+          fetch app-auth landing-spoof -H 'Host: evil.example' -H 'X-Forwarded-Host: evil.example' "${origin}/"
+          echo "/ with spoofed Host -> ${code}"
+          test "${code}" = "200"
+          meta_value() {
+            grep -o "$1" landing-spoof.body | head -n 1 | sed "s/^$2//; s/\"\$//"
+          }
+          spoof_og_url="$(meta_value 'property="og:url" content="[^"]*"' 'property="og:url" content="')"
+          spoof_canonical="$(meta_value 'rel="canonical" href="[^"]*"' 'rel="canonical" href="')"
+          spoof_image="$(meta_value 'property="og:image" content="[^"]*"' 'property="og:image" content="')"
+          echo "spoofed Host: og:url=${spoof_og_url} canonical=${spoof_canonical} og:image=${spoof_image}"
+          test "${spoof_og_url}" = "${origin}/"
+          test "${spoof_canonical}" = "${origin}/"
+          test "${spoof_image}" = "${image_url}"
+          if grep -qF 'evil.example' landing-spoof.body; then
+            echo "the spoofed Host appears in the body of /"
+            exit 1
+          fi
+
+          # 公開は読み取りだけ。セッションなしの POST は 401
+          fetch app-auth landing-post -X POST "${origin}/"
+          echo "POST / -> ${code}"
+          test "${code}" = "401"
+
+          # 全 QR の一覧はログインへ 307。公開が / の完全一致だけであることを確かめる
+          fetch app-auth landing-anchors "${origin}/admin/anchors"
+          echo "/admin/anchors -> ${code}"
+          test "${code}" = "307"
+          location="$(tr -d '\r' < landing-anchors.headers | sed -n 's/^[Ll]ocation: //p')"
+          echo "/admin/anchors location -> ${location}"
+          test "${location}" = "${origin}/auth/login?next=%2Fadmin%2Fanchors"
+
+      # 画像変換の入口（/_next/image）は、next.config.mjs の images.unoptimized で塞いである（アプリは next/image を使わない）。
+      # /_next/ 配下は静的ファイルの配信のために公開のパスなので、認証では塞がれない。設定が消えて入口が開くと、
+      # 認証なしで画像の変換（CPU とメモリを使う処理）を呼べてしまうため、404 のままであることを確かめる。
+      # 時間切れで止まらないよう、接続 5 秒・全体 30 秒で打ち切る
+      - name: Check image optimizer is closed
+        run: |
+          code="$(curl -sS --connect-timeout 5 --max-time 30 -o /dev/null -w '%{http_code}' 'http://localhost:8081/_next/image?url=%2Fapple-icon.png&w=64&q=75')"
+          echo "/_next/image -> ${code}"
+          test "${code}" = "404"
+
+      # 本番のイメージ（NODE_ENV=production）に、テスト用のデータ保存（DATA_STORE=memory）を指定すると拒否されることを確かめる。
+      # 設定の誤りで本番にテスト用の実装が紛れ込まないことを、コンテナの実物で確認するための手順。
+      # 拒否は起動時ではなく、データ保存を最初に使うとき（来館者画面 /g/<ID> の表示）に起きるので、起動は成功し /api/health も 200 になる。
+      # /g/<ID> は、拒否されなければ「QRが見つかりません」の画面（200）を返し、DATA_STORE の指定が無いときは Firestore の設定の欠落で 500 になる。
+      # どちらも 200 でないだけでは区別できないので、サーバーのログに出る拒否の文言で照合する（応答の本文にはエラーの内容が出ない）
+      - name: Start container with DATA_STORE=memory
+        run: docker run -d --name app-mem -p 8082:8080 -e DATA_STORE=memory kokodoko-app:ci
+
+      - name: Check DATA_STORE=memory is rejected in production
+        run: |
+          origin="http://localhost:8082"
+
+          # 起動を待つ（/api/health は環境変数に触れないので、ここでは 200 になる）。
+          # 回数ではなく実時間（SECONDS）で 30 秒を上限にする。1 回の curl は接続 2 秒・全体 5 秒で打ち切るので、
+          # 接続のあと応答が止まっても、待ちの合計は最長でも約 35 秒で終わる
+          ok=0
+          deadline=$((SECONDS + 30))
+          while [ "${SECONDS}" -lt "${deadline}" ]; do
+            if curl -fsS --connect-timeout 2 --max-time 5 -o /dev/null "${origin}/api/health"; then
+              ok=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "${ok}" -ne 1 ]; then
+            echo "container did not become healthy within 30 seconds"
+            docker logs app-mem
+            exit 1
+          fi
+
+          # データ保存に届く公開の経路を開く。実在しない ID でも、データ保存を取得する時点で拒否される。
+          # 起動直後の最初の表示は遅いので、接続 5 秒・全体 30 秒まで待つ（手元の実測では最初の表示でも 1 秒未満）。
+          # curl 自体が失敗した（時間切れ・接続失敗）場合は、拒否されたのではなく「確かめられなかった」ので、ログを出して落とす。
+          # `|| curl_status=$?` で終了コードを受けるので、-e でここで止まらず、原因の分かる出力を残せる
+          curl_status=0
+          code="$(curl -sS --connect-timeout 5 --max-time 30 -o mem-body.txt -w '%{http_code}' "${origin}/g/ci-probe-nonexistent-anchor")" || curl_status=$?
+          if [ "${curl_status}" -ne 0 ]; then
+            echo "could not get a response from /g/ci-probe-nonexistent-anchor (curl exit ${curl_status})"
+            docker logs app-mem
+            exit 1
+          fi
+          echo "/g/ci-probe-nonexistent-anchor -> ${code}"
+          if [ "${code}" = "200" ]; then
+            echo "expected a failure, but got 200"
+            docker logs app-mem
+            exit 1
+          fi
+          # 通常の画面（QR が見つからない旨の案内）が返っていないこと
+          if grep -qF 'QRが見つかりません' mem-body.txt; then
+            echo "unexpected normal page"
+            docker logs app-mem
+            exit 1
+          fi
+
+          # 拒否の文言がログに出ること。エラーは標準エラー出力に出るので 2>&1 でまとめて取る。
+          # 応答のあとにログが書かれるまで少しかかりうるので、最大 10 秒待つ
+          found=0
+          for i in $(seq 1 10); do
+            logs="$(docker logs app-mem 2>&1)"
+            case "${logs}" in
+              *"DATA_STORE=memory は開発・テスト専用"*) found=1; break ;;
+            esac
+            sleep 1
+          done
+          if [ "${found}" -ne 1 ]; then
+            echo "rejection message not found in container logs"
+            echo "${logs}"
+            exit 1
+          fi
+          echo "rejection message found in container logs"
+
+      - name: Check non-root user
+        run: |
+          uid="$(docker run --rm kokodoko-app:ci id -u)"
+          echo "uid=${uid}"
+          test "${uid}" = "1000"
+
+      - name: Show container logs
+        if: always()
+        run: |
+          docker logs app || true
+          docker logs app-auth || true
+          docker logs app-mem || true
+
+      - name: Remove container
+        if: always()
+        run: docker rm -f app app-auth app-mem || true

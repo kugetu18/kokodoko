@@ -1,0 +1,98 @@
+/* KoKoどこ？ ロゴの動き。
+ *
+ * 動き: ページに表示されたとき 1 回だけ、「KoKo」が軽く続けて跳ね、一拍おいて「ど」「こ」「？」が 1 拍ずつ跳ねる。
+ *       「？」は最後に高く長く跳ね、着地のあと右へ首をかしげて戻る。開始から 3.00 秒で止まる。動かすのは transform だけ。
+ *
+ * 使い方
+ * - ロゴは Logo 部品（components/brand/Logo.tsx）で、<svg> 要素としてページに直接埋め込む
+ *   （img 要素や CSS の背景画像では、中の文字に動きを付けられない）。svg 要素には class="logo-motion" が付く。
+ * - 文字ごとの支点（--logo-ox / --logo-oy、下端の中央）と高さ（--logo-h）は、この CSS の末尾で
+ *   SVG の viewBox の単位で決めている。transform-box: view-box が前提なので、viewBox や文字の path を変えないこと。
+ * - 跳ねた文字と傾いた「？」は、SVG の枠の外に出る。svg 要素に overflow: visible を指定し（この CSS で指定済み）、
+ *   周りに余白を取る: 上にロゴの高さの 25% 以上、右にロゴの幅の 12% 以上。余白が無いと、親の要素で切れることがある。
+ * - 同じページに何個置いてもよい（id を使っていないため）。
+ * - 端末で「動きを減らす」設定（prefers-reduced-motion: reduce）のときは動かさない。
+ * - 動きは、svg 要素が表示されたときに始まる。もう一度動かしたいときは、svg 要素を入れ直す。
+ * - この CSS は、ロゴを使う画面の layout（または page）から読み込む。
+ */
+.logo-motion {
+  overflow: visible;
+  --lm-beat: 0.37s;          /* 1 拍の長さ（「KoKo」のあとの間、「ど」→「こ」→「？」の間隔） */
+  --lm-start: 0.1s;          /* 表示されてから動き出すまで */
+  --lm-step: 0.09s;           /* 「KoKo」の文字の間隔 */
+  --lm-koko-hop: .24;          /* 「KoKo」の跳ねる高さ（文字の高さに対する割合） */
+  --lm-hop: 0.21;              /* 「ど」「こ」の跳ねる高さ */
+  --lm-q-hop: 0.34;            /* 「？」の跳ねる高さ */
+  --lm-do-sx: 1.15; --lm-do-sy: 0.83;   /* 「ど」の着地のつぶれ（横・縦の倍率） */
+  --lm-sx: 1.15; --lm-sy: 0.83;         /* 「こ」の着地のつぶれ */
+  --lm-q-sx: 1.17; --lm-q-sy: 0.81;     /* 「？」の着地のつぶれ */
+  --lm-pre-x: 1.035; --lm-pre-y: 0.945;  /* 「ど」「こ」が跳ぶ前に沈む量 */
+  --lm-q-pre-x: 1.04; --lm-q-pre-y: 0.93;  /* 「？」が跳ぶ前に沈む量 */
+  --lm-rebound: 0.25;          /* 着地のあとに伸び上がる量（つぶれの何倍か） */
+  --lm-settle: 0.1;           /* そのあともう一度つぶれる量 */
+  --lm-lift: 0.02; --lm-q-lift: 0.03;   /* 伸び上がるときに浮く高さ（「ど」「こ」、「？」） */
+  --lm-tilt: 25deg;            /* 「？」が首をかしげる角度（右へ） */
+  --lm-q-pivot-x: 0px;         /* 「？」の回転の支点を、下端の中央から横にずらす量 */
+}
+.logo-motion .logo-char {
+  transform-box: view-box;
+  transform-origin: var(--logo-ox) var(--logo-oy);
+  animation-fill-mode: both;
+}
+.logo-motion :is(.logo-k1, .logo-o1, .logo-k2, .logo-o2) { animation-name: logo-motion-light; animation-duration: 0.8s; animation-timing-function: cubic-bezier(.3, .7, .4, 1); }
+.logo-motion .logo-k1 { animation-delay: var(--lm-start); }
+.logo-motion .logo-o1 { animation-delay: calc(var(--lm-start) + var(--lm-step)); }
+.logo-motion .logo-k2 { animation-delay: calc(var(--lm-start) + 2 * var(--lm-step)); }
+.logo-motion .logo-o2 { animation-delay: calc(var(--lm-start) + 3 * var(--lm-step)); }
+/* 「ど」は、最後の「o」が着地して（その動きの 68% の時点）から 1 拍あとに跳ね始める。「こ」「？」はそこから 1 拍ずつ */
+.logo-motion .logo-do { --lm-sx-now: var(--lm-do-sx); --lm-sy-now: var(--lm-do-sy); animation-name: logo-motion-step; animation-duration: 0.5s;
+  animation-delay: calc(var(--lm-start) + 3 * var(--lm-step) + 0.544s + var(--lm-beat)); }
+.logo-motion .logo-ko { --lm-sx-now: var(--lm-sx); --lm-sy-now: var(--lm-sy); animation-name: logo-motion-step; animation-duration: 0.5s;
+  animation-delay: calc(var(--lm-start) + 3 * var(--lm-step) + 0.544s + 2 * var(--lm-beat)); }
+.logo-motion .logo-q { --lm-sx-now: var(--lm-q-sx); --lm-sy-now: var(--lm-q-sy); animation-name: logo-motion-q; animation-duration: 0.976s;
+  animation-delay: calc(var(--lm-start) + 3 * var(--lm-step) + 0.544s + 3 * var(--lm-beat)); }
+/* 「KoKo」: 軽く流れるように */
+@keyframes logo-motion-light {
+  0%   { transform: translateY(0) scale(1, 1); }
+  12%  { transform: translateY(0) scale(1.05, .92); }
+  42%  { transform: translateY(calc(var(--logo-h) * var(--lm-koko-hop) * -1px)) scale(.97, 1.04); }
+  68%  { transform: translateY(0) scale(1.06, .92); }
+  84%  { transform: translateY(calc(var(--logo-h) * .04 * -1px)) scale(1, 1); }
+  100% { transform: translateY(0) scale(1, 1); }
+}
+/* 「ど」「こ」: たん。上がりは減速、落ちは加速して床を踏み、つぶれて弾んで戻る */
+@keyframes logo-motion-step {
+  0%   { transform: translateY(0) scale(1, 1); animation-timing-function: cubic-bezier(.2, .7, .4, 1); }
+  14%  { transform: translateY(0) scale(var(--lm-pre-x), var(--lm-pre-y)); animation-timing-function: cubic-bezier(.2, .7, .4, 1); }
+  32%  { transform: translateY(calc(var(--logo-h) * var(--lm-hop) * -1px)) scale(.97, 1.04); animation-timing-function: cubic-bezier(.6, 0, .85, .45); }
+  50%  { transform: translateY(0) scale(calc(1 + (var(--lm-sx-now) - 1) * 1), calc(1 + (var(--lm-sy-now) - 1) * 1)); animation-timing-function: cubic-bezier(.2, .7, .4, 1); }
+  64%  { transform: translateY(calc(var(--logo-h) * var(--lm-lift) * -1px)) scale(calc(1 + (var(--lm-sx-now) - 1) * calc(var(--lm-rebound) * -1)), calc(1 + (var(--lm-sy-now) - 1) * calc(var(--lm-rebound) * -1))); animation-timing-function: ease-in-out; }
+  80%  { transform: translateY(0) scale(calc(1 + (var(--lm-sx-now) - 1) * var(--lm-settle)), calc(1 + (var(--lm-sy-now) - 1) * var(--lm-settle))); animation-timing-function: cubic-bezier(.2, .7, .4, 1); }
+  100% { transform: translateY(0) scale(1, 1); }
+}
+/* 「？」: たーん。高く長く浮いてから着地し、弾みが収まるころから右へ首をかしげ、少し止まってから戻る */
+@keyframes logo-motion-q {
+  0%   { transform: translateY(0) scale(1, 1) translateX(var(--lm-q-pivot-x)) rotate(0deg) translateX(calc(var(--lm-q-pivot-x) * -1)); animation-timing-function: cubic-bezier(.2, .7, .4, 1); }
+  9.43%  { transform: translateY(0) scale(var(--lm-q-pre-x), var(--lm-q-pre-y)) translateX(var(--lm-q-pivot-x)) rotate(0deg) translateX(calc(var(--lm-q-pivot-x) * -1)); animation-timing-function: cubic-bezier(.2, .7, .4, 1); }
+  28.28%  { transform: translateY(calc(var(--logo-h) * calc(var(--lm-q-hop) * .93) * -1px)) scale(.96, 1.05) translateX(var(--lm-q-pivot-x)) rotate(0deg) translateX(calc(var(--lm-q-pivot-x) * -1)); animation-timing-function: linear; }
+  39.55%  { transform: translateY(calc(var(--logo-h) * var(--lm-q-hop) * -1px)) scale(.98, 1.03) translateX(var(--lm-q-pivot-x)) rotate(0deg) translateX(calc(var(--lm-q-pivot-x) * -1)); animation-timing-function: cubic-bezier(.6, 0, .85, .45); }
+  54.71%  { transform: translateY(0) scale(calc(1 + (var(--lm-sx-now) - 1) * 1), calc(1 + (var(--lm-sy-now) - 1) * 1)) translateX(var(--lm-q-pivot-x)) rotate(0deg) translateX(calc(var(--lm-q-pivot-x) * -1)); animation-timing-function: cubic-bezier(.2, .7, .4, 1); }
+  64.14%  { transform: translateY(calc(var(--logo-h) * var(--lm-q-lift) * -1px)) scale(calc(1 + (var(--lm-sx-now) - 1) * calc(var(--lm-rebound) * -1)), calc(1 + (var(--lm-sy-now) - 1) * calc(var(--lm-rebound) * -1))) translateX(var(--lm-q-pivot-x)) rotate(0deg) translateX(calc(var(--lm-q-pivot-x) * -1)); animation-timing-function: ease-in-out; }
+  70.7%  { transform: translateY(0) scale(1, 1) translateX(var(--lm-q-pivot-x)) rotate(calc(var(--lm-tilt) * .3)) translateX(calc(var(--lm-q-pivot-x) * -1)); animation-timing-function: ease-in-out; }
+  79.92%  { transform: translateY(0) scale(1, 1) translateX(var(--lm-q-pivot-x)) rotate(var(--lm-tilt)) translateX(calc(var(--lm-q-pivot-x) * -1)); animation-timing-function: linear; }
+  90.16%  { transform: translateY(0) scale(1, 1) translateX(var(--lm-q-pivot-x)) rotate(var(--lm-tilt)) translateX(calc(var(--lm-q-pivot-x) * -1)); animation-timing-function: ease-in-out; }
+  95.8%  { transform: translateY(0) scale(1, 1) translateX(var(--lm-q-pivot-x)) rotate(calc(var(--lm-tilt) * -.12)) translateX(calc(var(--lm-q-pivot-x) * -1)); animation-timing-function: ease-in-out; }
+  100% { transform: translateY(0) scale(1, 1) translateX(var(--lm-q-pivot-x)) rotate(0deg) translateX(calc(var(--lm-q-pivot-x) * -1)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .logo-motion .logo-char { animation: none; }
+}
+
+/* 文字ごとの支点（下端の中央）と高さ。値は viewBox（0 0 2697 1164）の単位 */
+.logo-k1{--logo-ox:199.9px;--logo-oy:571.1px;--logo-h:396.3}
+.logo-o1{--logo-ox:411.9px;--logo-oy:465.5px;--logo-h:287.2}
+.logo-k2{--logo-ox:624px;--logo-oy:406px;--logo-h:392.9}
+.logo-o2{--logo-ox:838.8px;--logo-oy:324.3px;--logo-h:286.9}
+.logo-do{--logo-ox:930.2px;--logo-oy:1147.8px;--logo-h:817.8}
+.logo-ko{--logo-ox:1637px;--logo-oy:1117.1px;--logo-h:714.5}
+.logo-q{--logo-ox:2370px;--logo-oy:1132.5px;--logo-h:763.3}

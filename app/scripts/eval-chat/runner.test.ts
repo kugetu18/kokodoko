@@ -1,0 +1,387 @@
+// 結合（offline）: 偽の provider で route の POST を本当に通し、run.json・summary.md・compare.md を作る。
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { NextRequest } from 'next/server';
+import { __resetChatRequestGuardForTest } from '@/lib/chat/requestGuard';
+import { jsonResult } from '@/lib/llm/fake';
+import { getLlmProvider } from '@/lib/llm';
+import { LlmProviderError } from '@/lib/llm/errors';
+import type { GenerateRequest, LlmProvider } from '@/lib/llm/types';
+import { buildCompareMarkdown, loadRun } from './compare';
+import { ANCHORS } from './dataset';
+import { createOracleFakeProvider } from './fakeProvider';
+import { estimateCallCostUsd, resolvePrice } from './prices';
+import type { RateLimiter } from './rateLimiter';
+import { stageOf, type RecordedCall } from './recordingProvider';
+import { RUN_JSON_SCHEMA_VERSION, writeCompareReport, writeRunReport, type RunJson } from './report';
+import { readRunConfig } from './runConfig';
+import { MAX_ATTEMPTS, isRetryableCall, runEval } from './runner';
+import type * as ChatRoute from '@/app/api/chat/route';
+
+// runner が route に渡した要求を、route が本文を読む前に複製して残す（Content-Length と本文のバイト数を比べるため）
+const seenRequests = vi.hoisted(() => [] as Request[]);
+vi.mock('@/app/api/chat/route', async (importOriginal) => {
+  const actual = await importOriginal<typeof ChatRoute>();
+  return {
+    ...actual,
+    POST: (request: NextRequest) => {
+      seenRequests.push(request.clone());
+      return actual.POST(request);
+    },
+  };
+});
+
+// 評価の子プロセスと同じく chat の来館者ごとの回数の制限を外す（cli の buildChildEnv が未設定なら '0' を入れる）。
+// 制限器はプロセスで 1 つなので、テストごとに作り直して env の値を読ませる。
+beforeEach(() => {
+  seenRequests.length = 0;
+  vi.stubEnv('CHAT_RATE_LIMIT_PER_MINUTE', '0');
+  vi.stubEnv('CHAT_RATE_LIMIT_PER_DAY', '0');
+  __resetChatRequestGuardForTest();
+});
+
+const outBase = mkdtempSync(join(tmpdir(), 'eval-chat-'));
+
+function config(env: Record<string, string>, seconds: number) {
+  return readRunConfig(
+    { EVAL_LIMIT: '3', EVAL_RUNS: '1', EVAL_OUT_DIR: outBase, EVAL_CHATS_PER_MINUTE: '1000', EVAL_CONCURRENCY: '2', ...env },
+    new Date(Date.UTC(2026, 9, 14, 0, 0, seconds)),
+    '/unused',
+  );
+}
+
+/** 正解どおりに答えるが、Stage2 の回答を英語にする provider。 */
+function englishAnswers(): LlmProvider {
+  const oracle = createOracleFakeProvider();
+  return {
+    async generate(request: GenerateRequest) {
+      const result = await oracle.generate(request);
+      if (stageOf(request) !== 'stage2') return result;
+      const parsed = JSON.parse(result.text) as { spots: unknown[] };
+      return jsonResult({ text: 'Here is the place you are looking for.', spots: parsed.spots }, result.usage ?? {});
+    },
+  };
+}
+
+
+describe('runEval（偽の provider、--limit 3 --runs 1 相当）', () => {
+  it('正解どおりの provider: 指標はすべて 100%、run.json と summary.md ができ、2 run から compare.md ができる', async () => {
+    const c1 = config({ LLM_PROVIDER: 'anthropic', LLM_MODEL: 'claude-haiku-5-5', LLM_EFFORT: 'low', EVAL_FAKE_PROVIDER: '1' }, 1);
+    const result = await runEval(c1, { env: {} });
+    expect(result.records).toHaveLength(3);
+    expect(result.records.every((r) => r.status === 200)).toBe(true);
+    const m = result.aggregate.metrics;
+    expect(m.jaNotEnglish.rate).toBe(1);
+    expect(m.stage1Recall).toEqual({ num: 3, den: 3, rate: 1 });
+    expect(m.pinHead.rate).toBe(1);
+    expect(m.schemaStop).toEqual({ num: 6, den: 6, rate: 1 });
+    expect(result.aggregate.cost.known).toBe(true);
+    expect(result.aggregate.cost.perChatUsd?.measured).toBeGreaterThan(0);
+    expect(result.logs.some((l) => l.includes('"event":"chat.stage2"'))).toBe(true);
+
+    const w1 = writeRunReport(c1.outDir, result);
+    expect(existsSync(w1.runJson)).toBe(true);
+    expect(existsSync(w1.callsJsonl)).toBe(true);
+    expect(readFileSync(w1.callsJsonl, 'utf8').trim().split('\n')).toHaveLength(3);
+    const run1 = JSON.parse(readFileSync(w1.runJson, 'utf8')) as RunJson;
+    expect(run1.runId).toBe('20261014T000001Z_anthropic_claude-haiku-5-5_ef-low_s20261001');
+    expect(run1.config).toMatchObject({ provider: 'anthropic', model: 'claude-haiku-5-5', effort: 'low', limit: 3, runs: 1, selectedCount: 3 });
+    expect(run1.config.dataHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(run1.schemaVersion).toBe(RUN_JSON_SCHEMA_VERSION);
+    expect(run1.config.price.source).toBe('table');
+    expect(run1.config.endpoint).toBe('偽の provider（通信しない）');
+    expect(run1.cost.perChatUsd).toEqual({ measured: expect.any(Number), uncached: expect.any(Number) });
+    expect(readFileSync(w1.summaryMd, 'utf8')).toContain('| Stage2 のピン先頭一致率 | 100.0%（3/3） |');
+
+    // 2 本目: 英語で答える provider、単価表に無いモデル
+    const c2 = config({ LLM_PROVIDER: 'openai', LLM_MODEL: 'mystery-model', EVAL_LABEL: 'EN' }, 2);
+    const result2 = await runEval(c2, { createProvider: englishAnswers, env: {} });
+    expect(result2.aggregate.metrics.jaNotEnglish).toEqual({ num: 0, den: 3, rate: 0 });
+    expect(result2.aggregate.metrics.pinHead.rate).toBe(1);
+    expect(result2.aggregate.cost.known).toBe(false);
+    const w2 = writeRunReport(c2.outDir, result2);
+
+    const md = buildCompareMarkdown([loadRun(w1.dir), loadRun(w2.dir)]);
+    const path = writeCompareReport(join(outBase, 'cmp'), md);
+    const written = readFileSync(path, 'utf8');
+    expect(written).toContain('| 日本語入力で英語回答でなかった率 | 100.0%（3/3） | 0.0%（0/3） |');
+    expect(written).toContain('不明（単価表に無いモデル）');
+    expect(run1.config.effort).toBe('low');
+    expect(JSON.parse(readFileSync(w2.runJson, 'utf8')).runId).toBe('20261014T000002Z_openai_mystery-model_ef-none_s20261001');
+    expect(written).not.toContain('ハッシュが run ごとに異なります');
+    expect(written).toContain('は偽の provider での run です');
+    expect(written).toContain('の単価の出典は不明です');
+  });
+
+  it('再実行できる例外（rate_limit）は問題単位で再実行し、設定の誤り（bad_request）は run を中止する', async () => {
+    const oracle = createOracleFakeProvider();
+    let failures = 1;
+    const flaky: LlmProvider = {
+      async generate(request) {
+        if (failures-- > 0) throw new LlmProviderError({ kind: 'rate_limit', status: 429 });
+        return oracle.generate(request);
+      },
+    };
+    const c = config({ LLM_PROVIDER: 'anthropic', LLM_MODEL: 'claude-haiku-5-5', EVAL_LIMIT: '1', EVAL_CONCURRENCY: '1' }, 3);
+    const retried = await runEval(c, { createProvider: () => flaky, env: {}, sleep: async () => undefined });
+    expect(retried.records[0]).toMatchObject({ status: 200, attempts: 2 });
+
+    const broken: LlmProvider = {
+      async generate() {
+        throw new LlmProviderError({ kind: 'bad_request', status: 400 });
+      },
+    };
+    const c2 = config({ LLM_PROVIDER: 'anthropic', LLM_MODEL: 'claude-haiku-5-5', EVAL_LIMIT: '5', EVAL_CONCURRENCY: '1' }, 4);
+    const aborted = await runEval(c2, { createProvider: () => broken, env: {} });
+    expect(aborted.aborted).toContain('bad_request');
+    expect(aborted.records).toHaveLength(1);
+    expect(aborted.aggregate.metrics.httpErrors).toBe(1);
+  });
+
+  it('再実行のたびに limiter の枠を取り直し、1 回目の試行の usage も費用と usage に含める（採点は最後の試行）', async () => {
+    const countingLimiter = (): RateLimiter & { runs: number } => {
+      const limiter = {
+        runs: 0,
+        async run<T>(task: () => Promise<T>): Promise<T> {
+          limiter.runs++;
+          return task();
+        },
+      };
+      return limiter;
+    };
+    const c = config({ LLM_PROVIDER: 'anthropic', LLM_MODEL: 'claude-haiku-5-5', EVAL_LIMIT: '1', EVAL_CONCURRENCY: '1' }, 6);
+
+    // 基準: 失敗しない
+    const baseLimiter = countingLimiter();
+    const base = await runEval(c, { createProvider: createOracleFakeProvider, env: {}, rateLimiter: baseLimiter });
+    expect(baseLimiter.runs).toBe(1);
+
+    // Stage1 は成功し、1 回目の Stage2 だけ 429
+    const oracle = createOracleFakeProvider();
+    let stage2Failures = 1;
+    const flaky: LlmProvider = {
+      async generate(request) {
+        if (stageOf(request) === 'stage2' && stage2Failures-- > 0) throw new LlmProviderError({ kind: 'rate_limit', status: 429 });
+        return oracle.generate(request);
+      },
+    };
+    const sleeps: number[] = [];
+    const limiter = countingLimiter();
+    const retried = await runEval(c, {
+      createProvider: () => flaky, env: {}, rateLimiter: limiter, sleep: async (ms) => void sleeps.push(ms),
+    });
+    expect(limiter.runs).toBe(2);
+    expect(sleeps).toEqual([2_000]);
+
+    const record = retried.records[0];
+    expect(record).toMatchObject({ status: 200, attempts: 2 });
+    expect(record.priorAttempts).toHaveLength(1);
+    expect(record.priorAttempts?.[0].status).toBe(500);
+    expect(record.priorAttempts?.[0].calls.map((call) => [call.stage, call.error?.kind ?? 'ok'])).toEqual([['stage1', 'ok'], ['stage2', 'rate_limit']]);
+    // 採点は最後の試行（成功）で行う
+    expect(retried.grades[0].schemaStop).toEqual([true, true]);
+    expect(retried.aggregate.metrics.httpErrors).toBe(0);
+
+    // 費用: 基準 ＋ 1 回目の Stage1 の分
+    const firstStage1 = record.priorAttempts?.[0].calls[0] as RecordedCall;
+    const price = resolvePrice('claude-haiku-5-5', {}).price;
+    if (!price || !firstStage1.usage) throw new Error('unreachable');
+    const extra = estimateCallCostUsd(firstStage1.usage, price, 'measured');
+    expect(extra).toBeGreaterThan(0);
+    expect(retried.aggregate.cost.totalUsd?.measured).toBeCloseTo((base.aggregate.cost.totalUsd?.measured ?? 0) + extra, 12);
+    expect(retried.aggregate.usage.perChat.inputTokens).toBe(
+      (base.aggregate.usage.perChat.inputTokens ?? 0) + firstStage1.usage.inputTokens,
+    );
+    expect(retried.aggregate.usage.stage1.n).toBe(2);
+  });
+
+  it.each([
+    ['HTTP 500（kind unknown）', { kind: 'unknown', status: 500 }],
+    ['HTTP 503（kind unknown）', { kind: 'unknown', status: 503 }],
+    ['接続エラー（kind unknown・status 無し）', { kind: 'unknown' }],
+    ['overloaded（529）', { kind: 'overloaded', status: 529 }],
+    ['timeout', { kind: 'timeout' }],
+    ['rate_limit', { kind: 'rate_limit', status: 429 }],
+  ] as const)('%s は問題単位で再実行する', async (_label, options) => {
+    const oracle = createOracleFakeProvider();
+    let failures = 1;
+    const flaky: LlmProvider = {
+      async generate(request) {
+        if (failures-- > 0) throw new LlmProviderError(options);
+        return oracle.generate(request);
+      },
+    };
+    const c = config({ LLM_PROVIDER: 'openai', LLM_MODEL: 'gpt-6-luna', EVAL_LIMIT: '1', EVAL_CONCURRENCY: '1' }, 7);
+    const result = await runEval(c, { createProvider: () => flaky, env: {}, sleep: async () => undefined });
+    expect(result.aborted).toBeNull();
+    expect(result.records[0]).toMatchObject({ status: 200, attempts: 2 });
+  });
+
+  it.each([
+    ['bad_request', { kind: 'bad_request', status: 400 }],
+    ['quota', { kind: 'quota', status: 429 }],
+    ['HTTP 401（kind unknown）', { kind: 'unknown', status: 401 }],
+  ] as const)('%s は再実行せず run を中止する', async (label, options) => {
+    let calls = 0;
+    const broken: LlmProvider = {
+      async generate() {
+        calls++;
+        throw new LlmProviderError(options);
+      },
+    };
+    const c = config({ LLM_PROVIDER: 'openai', LLM_MODEL: 'gpt-6-luna', EVAL_LIMIT: '3', EVAL_CONCURRENCY: '1' }, 8);
+    const result = await runEval(c, { createProvider: () => broken, env: {}, sleep: async () => undefined });
+    expect(calls).toBe(1);
+    expect(result.aborted).toContain(label.startsWith('HTTP') ? 'HTTP 401' : label);
+    expect(result.records).toHaveLength(1);
+    expect(result.records[0].attempts).toBe(1);
+  });
+
+  it('再実行は MAX_ATTEMPTS 回まで。全試行の呼び出しを残す', async () => {
+    const always: LlmProvider = {
+      async generate() {
+        throw new LlmProviderError({ kind: 'unknown', status: 502 });
+      },
+    };
+    const c = config({ LLM_PROVIDER: 'openai', LLM_MODEL: 'gpt-6-luna', EVAL_LIMIT: '1', EVAL_CONCURRENCY: '1' }, 9);
+    const result = await runEval(c, { createProvider: () => always, env: {}, sleep: async () => undefined });
+    expect(result.records[0]).toMatchObject({ status: 500, attempts: MAX_ATTEMPTS });
+    expect(result.records[0].priorAttempts).toHaveLength(MAX_ATTEMPTS - 1);
+    expect(result.aborted).toBeNull();
+  });
+
+  it('開始時に provider / model / effort と接続先を progress に 1 行出す（キーは出さない）', async () => {
+    const lines: string[] = [];
+    const c = readRunConfig(
+      { LLM_PROVIDER: 'anthropic', LLM_MODEL: 'claude-haiku-5-5', LLM_EFFORT: 'low', ANTHROPIC_BASE_URL: 'https://proxy.example.com/x',
+        ANTHROPIC_API_KEY: 'sk-ant-secret', EVAL_LIMIT: '1', EVAL_OUT_DIR: outBase, EVAL_CHATS_PER_MINUTE: '1000' },
+      new Date(Date.UTC(2026, 9, 14, 0, 0, 10)), '/unused',
+    );
+    await runEval(c, { createProvider: createOracleFakeProvider, env: {}, progress: (l) => lines.push(l) });
+    expect(lines[0]).toBe('[eval] 開始: anthropic / claude-haiku-5-5 / effort low、接続先 proxy.example.com（ANTHROPIC_BASE_URL）');
+    expect(lines.join('\n')).not.toContain('sk-ant');
+  });
+
+  it('偽の provider を外すと、env の LLM_PROVIDER に対応する実装を作り直して使う（前に生成した実装は捨てる。通信しない）', async () => {
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    // 先に別の設定（openai）で実装を作っておく
+    vi.stubEnv('LLM_PROVIDER', 'openai');
+    vi.stubEnv('OPENAI_API_KEY', 'dummy');
+    vi.stubEnv('LLM_MODEL', 'gpt-6-luna');
+    const openAiFetch = vi.fn();
+    vi.stubGlobal('fetch', openAiFetch);
+    getLlmProvider();
+
+    // anthropic を差し込む（cli.mjs が子プロセスの env に写すのと同じ値）
+    vi.stubEnv('LLM_PROVIDER', 'anthropic');
+    vi.stubEnv('ANTHROPIC_API_KEY', 'dummy');
+    vi.stubEnv('LLM_MODEL', 'claude-haiku-5-5');
+    vi.stubEnv('LLM_EFFORT', '');
+    const requests: Array<{ url: string; body: { model?: string } }> = [];
+    const anthropicFetch = vi.fn(async (input: unknown, init?: { body?: unknown }) => {
+      const body = JSON.parse(String(init?.body)) as { model?: string };
+      requests.push({ url: String(input instanceof Request ? input.url : input), body });
+      const text = JSON.stringify(body).includes('spotIds')
+        ? '{"spotIds":[],"needsKnowledge":false}'
+        : '{"text":"ご案内します。","spots":[]}';
+      return new Response(
+        JSON.stringify({
+          id: `msg_${requests.length}`, type: 'message', role: 'assistant', model: 'claude-haiku-5-5',
+          content: [{ type: 'text', text }], stop_reason: 'end_turn', stop_sequence: null,
+          usage: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+    vi.stubGlobal('fetch', anthropicFetch);
+
+    const c = readRunConfig({ ...process.env, EVAL_LIMIT: '1', EVAL_RUNS: '1', EVAL_OUT_DIR: outBase }, new Date(Date.UTC(2026, 9, 14, 0, 0, 5)), '/unused');
+    expect(c).toMatchObject({ provider: 'anthropic', model: 'claude-haiku-5-5', effort: 'none', fakeProvider: false });
+    const result = await runEval(c, { env: {} });
+
+    expect(openAiFetch).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(2);
+    for (const r of requests) {
+      expect(r.url).toContain('/v1/messages');
+      expect(r.body.model).toBe('claude-haiku-5-5');
+    }
+    const selected = result.logs.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.event === 'llm.provider_selected');
+    expect(selected).toEqual([expect.objectContaining({ provider: 'anthropic', model: 'claude-haiku-5-5', effort: 'none' })]);
+    expect(result.records[0]).toMatchObject({ status: 200 });
+    expect(result.aggregate.metrics.schemaStop).toEqual({ num: 2, den: 2, rate: 1 });
+  });
+});
+
+describe('runEval: route に渡す要求', () => {
+  it('本文の UTF-8 のバイト数を Content-Length に付ける（route の入口の 411 に当たらない）', async () => {
+    const c = config({ LLM_PROVIDER: 'anthropic', LLM_MODEL: 'claude-haiku-5-5', EVAL_FAKE_PROVIDER: '1' }, 3);
+    const result = await runEval(c, { env: {} });
+    expect(result.records.every((r) => r.status === 200)).toBe(true);
+    expect(seenRequests).toHaveLength(3);
+    for (const request of seenRequests) {
+      const payload = await request.text();
+      expect(request.headers.get('content-length')).toBe(String(Buffer.byteLength(payload)));
+      // 質問は日本語なので、文字数ではなくバイト数で数えていることがわかる
+      expect(Buffer.byteLength(payload)).toBeGreaterThan(payload.length);
+    }
+  });
+
+  it('現在地は評価用データのアンカーの id だけを送り、route がそのアンカーと照合できる', async () => {
+    const c = config({ LLM_PROVIDER: 'anthropic', LLM_MODEL: 'claude-haiku-5-5', EVAL_FAKE_PROVIDER: '1' }, 5);
+    const result = await runEval(c, { env: {} });
+    expect(result.records.every((r) => r.status === 200)).toBe(true);
+
+    // 現在地付きの問題が少なくとも 1 つあり、その anchor は { id } だけで、id は評価用データのアンカーのもの
+    const anchorIds = new Set(ANCHORS.map((a) => a.id));
+    const bodies = await Promise.all(
+      seenRequests.map(async (r) => JSON.parse(await r.text()) as { anchor?: unknown })
+    );
+    const anchors = bodies.map((b) => b.anchor).filter((a) => a !== undefined);
+    expect(anchors.length).toBeGreaterThan(0);
+    for (const anchor of anchors) {
+      expect(Object.keys(anchor as object)).toEqual(['id']);
+      expect(anchorIds.has((anchor as { id: string }).id)).toBe(true);
+    }
+
+    // route が現在地なしに倒していない（照合できなかったログが無く、距離付きの一覧を Stage1 に渡している）
+    const logs = result.logs.map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(logs.filter((l) => l.event === 'chat.anchor_unmatched')).toHaveLength(0);
+    const withDistances = logs.filter((l) => l.event === 'chat.stage1' && l.lightweightDistances !== null);
+    expect(withDistances).toHaveLength(anchors.length);
+  });
+
+  it('来館者ごとの制限を 1 にしても、Cookie を付けない評価の要求は毎回新しい来館者として数えられ、受付もオンなので全部 200', async () => {
+    vi.stubEnv('CHAT_RATE_LIMIT_PER_MINUTE', '1');
+    vi.stubEnv('CHAT_RATE_LIMIT_PER_DAY', '1');
+    __resetChatRequestGuardForTest();
+    const c = config({ LLM_PROVIDER: 'anthropic', LLM_MODEL: 'claude-haiku-5-5', EVAL_FAKE_PROVIDER: '1', EVAL_CONCURRENCY: '1' }, 4);
+    const result = await runEval(c, { env: {} });
+    expect(result.records.map((r) => r.status)).toEqual([200, 200, 200]);
+    // 要求には Cookie を付けていない
+    expect(seenRequests.every((r) => r.headers.get('cookie') === null)).toBe(true);
+  });
+});
+
+describe('isRetryableCall', () => {
+  const failed = (error: RecordedCall['error']): RecordedCall => ({
+    stage: 'stage1', text: null, finishReason: null, usage: null, prefixCache: null, latencyMs: 1, error,
+  });
+  it.each([
+    [{ message: 'x', kind: 'rate_limit', status: 429 }, true],
+    [{ message: 'x', kind: 'overloaded', status: 529 }, true],
+    [{ message: 'x', kind: 'timeout' }, true],
+    [{ message: 'x', kind: 'unknown', status: 500 }, true],
+    [{ message: 'x', kind: 'unknown', status: 503 }, true],
+    [{ message: 'x', kind: 'unknown' }, true],
+    [{ message: 'x', kind: 'unknown', status: 418 }, false],
+    [{ message: 'x', kind: 'bad_request', status: 400 }, false],
+    [{ message: 'x', kind: 'quota', status: 429 }, false],
+    // LlmProviderError 以外の例外（kind が無い）は再実行しない
+    [{ message: 'x' }, false],
+    [undefined, false],
+  ] as const)('%o → %s', (error, expected) => {
+    expect(isRetryableCall(failed(error))).toBe(expected);
+  });
+});

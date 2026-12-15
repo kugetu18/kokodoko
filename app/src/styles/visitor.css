@@ -1,0 +1,41 @@
+/* 来館者画面（/g/[anchorId]）だけで使う CSS。来館者画面の layout から読み込む。
+   色の値はここに書かず、globals.css の --brand-* を使う。 */
+
+/* ヘッダーの帯（クリーム色）の下端の薄い線。地図との境目を示す。
+   color-mix に対応しない古い端末では線が出ないだけで、ほかは変わらない。 */
+.visitor-header {
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--brand-green) 15%, transparent);
+}
+
+/* 開いた直後だけ地図の上に重ねるロゴ。3 秒跳ねたあと 0.5 秒で薄くなって消える。
+   - 地図の上寄りに置く。開いた直後は現在地が地図の真ん中に来るので、現在地の印と札に重ねないため。
+   - z-index は地図より上、拡大縮小のボタンと回答欄（どちらも z-30）より下。
+   - padding は跳ねた文字のはみ出し分の余白（上はロゴの高さの 25% 以上、右は幅の 12% 以上）。
+   - 触れても下の地図に届くよう、自身と中身の pointer-events を切る。
+   - 消えたあとは visibility: hidden で、見えず、触れず、読み上げにも出ない。
+   - フェードは「動きを減らす」設定でも止めない。その設定では文字の動きだけが止まり
+     （logo-motion.css）、3 秒そのまま出てから同じように消える。 */
+.logo-intro {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 40px 48px 16px 24px;
+  pointer-events: none;
+  animation: logo-intro-out 0.5s ease-in 3s forwards;
+}
+.logo-intro * {
+  pointer-events: none;
+}
+.logo-intro svg {
+  width: min(301px, calc(100vw - 96px));
+  height: auto;
+}
+@keyframes logo-intro-out {
+  to {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
