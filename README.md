@@ -4,6 +4,12 @@
 
 来館者は、QR コードから開いた地図上で現在地を確認し、検索欄に「トイレはどこ」のように質問します。AI の回答と、該当するスポットを示す番号付きのピンが地図に表示されます。運用者は管理画面で、マップ画像の登録、スポットと QR コードの設置位置の指定、AI が参照する案内文（ナレッジ）の登録を行います。
 
+<p>
+  <img src="docs/images/demo.gif" alt="検索欄に「トイレはどこ？」と入れると、地図に番号のピンが 2 つ立ち、答えのカードが上がってきます" width="300">
+  <br>
+  <sub>※ 見本です（架空の「ここドコ動物園」）。</sub>
+</p>
+
 ## デモ
 
 https://kokodoko-7vpxlbsv7a-an.a.run.app
@@ -11,8 +17,9 @@ https://kokodoko-7vpxlbsv7a-an.a.run.app
 紹介ページ（LP）が開き、そこから来館者向けのデモの画面に入れます。AI チャットは、ふだんは休止中です。質問を送ると「ただいまチャットは休止中です。」と返ります。
 
 <p>
-  <img src="docs/images/landing.png" alt="紹介ページ（PC の幅）。使い方の説明と、動く見本のスマートフォン画面、デモの画面への入口が並んでいます" width="640">
-  <img src="docs/images/visitor.png" alt="デモの来館者画面（スマートフォンの幅）。動物園の地図に現在地のピンと検索欄が出ています" width="200">
+  <img src="docs/images/visitor.png" alt="デモの来館者画面（スマートフォンの幅）。動物園の地図に現在地のピンと検索欄が出ています" width="240">
+  <br>
+  <sub>実際に動いているデモの来館者画面です。</sub>
 </p>
 
 ## 主な機能
@@ -143,7 +150,7 @@ typecheck、lint、test、build は環境変数や GCP の認証情報なしで�
   - 名前「KoKoどこ？」
   - 紹介ページの地図の画像: `app/src/components/landing/demo-map.webp`
   - OG 画像: `app/src/components/landing/og-image.png`（ロゴと地図の画像も入っています）
-  - 画面の画像: `docs/images/landing.png`、`docs/images/visitor.png`（紹介ページの地図の画像が写っています）
+  - 画面の画像: `docs/images/demo.gif`、`docs/images/visitor.png`（紹介ページの地図の画像が写っています）
 - フォークして使うときは、ロゴ、名前、画像を、自分のものに差し替えてください。
 - 書体 Zen Maru Gothic は SIL Open Font License です（ライセンス全文は [app/src/styles/brand/zen-maru-gothic/OFL.txt](./app/src/styles/brand/zen-maru-gothic/OFL.txt)）。
 - 画像の変換に sharp（Apache-2.0）を使っています。sharp が同梱する libvips は LGPL-3.0-or-later です。
@@ -158,4 +165,4 @@ typecheck、lint、test、build は環境変数や GCP の認証情報なしで�
 - `app/src/components/landing/demo-map.webp`: 紹介ページの見本に使う、動物園を描いた地図のイラスト
 - `app/src/components/landing/og-image.png`: SNS で共有されたときに出る OG 画像（1200×630）
 
-`docs/images` の 2 枚は、このアプリの画面を撮ったものです。写っている地図は、上の `demo-map.webp` と同じイラストです。
+`docs/images/demo.gif` は、紹介ページの見本を写したもの、`docs/images/visitor.png` は、デモの来館者画面を写したものです。写っている地図は、上の `demo-map.webp` と同じイラストです。
