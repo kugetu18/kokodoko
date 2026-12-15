@@ -19,6 +19,7 @@ import { DEMO_FACILITY, DEMO_SCREEN_READER_TEXT } from '@/components/landing/dem
 import { demoAnchorHref, demoAnchorQrUrl } from '@/components/landing/landingConfig';
 import { ogImage } from '@/components/landing/landingImages';
 import { readLandingAppOrigin } from '@/components/landing/landingOrigin';
+import { OPS_FEATURES, OPS_HEADING, OPS_LEAD, OPS_NOTE } from '@/components/landing/opsFeatures';
 import styles from '@/components/landing/landing.module.css';
 import { buildLandingMetadata } from './landingMetadata';
 import '@/styles/brand/zen-maru-gothic/zen-maru-gothic.css';
@@ -128,21 +129,7 @@ export default function LandingPage() {
           <h2 id="features-heading" className="text-2xl font-bold">
             できること
           </h2>
-          <ul className="mt-6 grid gap-4 sm:grid-cols-2">
-            {FEATURES.map((feature, i) => (
-              <li
-                key={feature.title}
-                className={`${styles.rise} overflow-hidden rounded-2xl bg-white shadow-sm border border-gray-200`}
-                style={{ '--rise-order': i } as CSSProperties}
-              >
-                <div aria-hidden="true" className={`h-2 ${feature.accent}`} />
-                <div className="p-5">
-                  <h3 className="text-lg font-bold leading-snug">{feature.title}</h3>
-                  <p className="mt-2 text-sm leading-relaxed">{feature.body}</p>
-                </div>
-              </li>
-            ))}
-          </ul>
+          <FeatureCards items={FEATURES} rise />
         </section>
 
         {/* 施設の方へ */}
@@ -166,6 +153,16 @@ export default function LandingPage() {
               ))}
             </ol>
           </div>
+        </section>
+
+        {/* 運営する人へ：入れたあとに管理画面で分かること（固定の文だけ。管理画面のデータは読まない） */}
+        <section aria-labelledby="ops-heading" className="mx-auto max-w-5xl px-6 py-12 sm:py-16">
+          <h2 id="ops-heading" className="text-2xl font-bold">
+            {OPS_HEADING}
+          </h2>
+          <p className="mt-4 max-w-2xl text-base leading-relaxed">{OPS_LEAD}</p>
+          <FeatureCards items={OPS_FEATURES} rise={false} />
+          <p className="mt-4 text-sm">{OPS_NOTE}</p>
         </section>
       </main>
 
@@ -196,6 +193,35 @@ export default function LandingPage() {
         </div>
       </footer>
     </div>
+  );
+}
+
+// 機能のカードの並び（PC は 2 列、スマートフォンは 1 列）。白いカードの上に色の帯を置く。
+// rise は、ページを開いたときに 1 回だけ順に浮き上がる動き。画面に入ったときではなく開いたときに動くので、
+// ページの下の方の節では、見る前に動きが終わってしまう。そのため上の方の節だけで使う
+function FeatureCards({
+  items,
+  rise,
+}: {
+  items: ReadonlyArray<{ title: string; body: string; accent: string }>;
+  rise: boolean;
+}) {
+  return (
+    <ul className="mt-6 grid gap-4 sm:grid-cols-2">
+      {items.map((feature, i) => (
+        <li
+          key={feature.title}
+          className={`${rise ? `${styles.rise} ` : ''}overflow-hidden rounded-2xl bg-white shadow-sm border border-gray-200`}
+          style={rise ? ({ '--rise-order': i } as CSSProperties) : undefined}
+        >
+          <div aria-hidden="true" className={`h-2 ${feature.accent}`} />
+          <div className="p-5">
+            <h3 className="text-lg font-bold leading-snug">{feature.title}</h3>
+            <p className="mt-2 text-sm leading-relaxed">{feature.body}</p>
+          </div>
+        </li>
+      ))}
+    </ul>
   );
 }
 
