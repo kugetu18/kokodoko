@@ -1,7 +1,7 @@
 /**
  * エリア固有ナレッジ管理：当該エリアのナレッジのみを表示・登録する画面。
  *
- * 横断ナレッジ（areaId='_global'）は /admin/knowledge 側で別途管理する。
+ * 全エリア共通のナレッジ（areaId='_global'）は /admin/knowledge 側で別途管理する。
  * エリア再割り当ては行わない（削除→再登録で対応）。
  */
 import Link from 'next/link';
@@ -45,12 +45,12 @@ export default async function AreaKnowledgePage({ params }: Params) {
       <h1 className="text-xl font-bold mb-1">{area.name} ナレッジ管理</h1>
       <p className="text-sm text-gray-600 mb-6">
         このエリア固有のナレッジを登録します。来館者がこのエリアでチャットしたときに、
-        ここに登録したナレッジ + 全エリア横断ナレッジ（/admin/knowledge）が回答の根拠に使われます。
+        ここに登録したナレッジと、全エリア共通のナレッジが答えの材料になります。
         他エリアのチャットには参照されません。
       </p>
 
       <section className="border border-gray-200 rounded-md p-4 mb-6">
-        <h2 className="font-semibold mb-3">新規投入（{area.name}）</h2>
+        <h2 className="font-semibold mb-3">新しく登録（{area.name}）</h2>
         <KnowledgeForm areaId={areaId} />
       </section>
 

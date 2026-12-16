@@ -6,12 +6,39 @@ import {
   buildNoHitFilter,
   buildRecentFilter,
   escapeFilterValue,
+  NO_PIN_FIELD,
   parseEntry,
   parseErrorEntry,
 } from './cloudLoggingParse';
 
 const SINCE = new Date('2026-10-07T00:00:00.000Z');
 const BASE = 'resource.type="cloud_run_revision" AND resource.labels.service_name="svc"';
+
+// Cloud Logging に保存された後の jsonPayload の形。空の配列は項目ごと落ち、null は項目として残る
+// （本番の chat.answer_generated で確かめた動き）。アプリが書く形ではなく、この形でフィルタとの
+// かみ合わせを確かめる。
+// 通常のピンが 0 本で、該当なしのときのピンを立てた回答（保存後は checkedSpotIds が無い）
+const STORED_NO_HIT_WITH_FALLBACK = {
+  event: 'chat.answer_generated',
+  areaId: 'area_1',
+  userMessage: 'q',
+  fallbackSpotIdUsed: 's9',
+};
+// 通常のピンが 0 本で、該当なしのときのピンも無い回答
+const STORED_NO_HIT_WITHOUT_FALLBACK = {
+  event: 'chat.answer_generated',
+  areaId: 'area_1',
+  userMessage: 'q',
+  fallbackSpotIdUsed: null,
+};
+// ピンがある回答（fallbackSpotIdUsed は null でも「項目がある」と扱われる）
+const STORED_HIT = {
+  event: 'chat.answer_generated',
+  areaId: 'area_1',
+  userMessage: 'q',
+  checkedSpotIds: ['s1'],
+  fallbackSpotIdUsed: null,
+};
 
 describe('parseEntry', () => {
   it('jsonPayload から UI で使うフィールドだけを取り出す', () => {
@@ -47,6 +74,18 @@ describe('parseEntry', () => {
     expect(parseEntry({ jsonPayload: {} })).not.toHaveProperty('fallbackSpotIdUsed');
     expect(parseEntry({ jsonPayload: { fallbackSpotIdUsed: 3 } })).not.toHaveProperty('fallbackSpotIdUsed');
     expect(parseEntry({ jsonPayload: { fallbackSpotIdUsed: 's1' } })).toHaveProperty('fallbackSpotIdUsed', 's1');
+  });
+
+  it('保存された該当なしの形：checkedSpotIds は付かず、fallbackSpotIdUsed は文字列のまま', () => {
+    const entry = parseEntry({ jsonPayload: STORED_NO_HIT_WITH_FALLBACK });
+    expect(entry).not.toHaveProperty('checkedSpotIds');
+    expect(entry.fallbackSpotIdUsed).toBe('s9');
+  });
+
+  it('保存された該当なしの形：fallbackSpotIdUsed が null なら null のまま、checkedSpotIds は付かない', () => {
+    const entry = parseEntry({ jsonPayload: STORED_NO_HIT_WITHOUT_FALLBACK });
+    expect(entry).not.toHaveProperty('checkedSpotIds');
+    expect(entry.fallbackSpotIdUsed).toBeNull();
   });
 
   it('checkedSpotIds は文字列以外の要素を除き、配列でなければ無し', () => {
@@ -111,10 +150,27 @@ describe('フィルタの組み立て', () => {
     expect(buildRecentFilter('svc')).toBe(`${BASE} AND jsonPayload.event="chat.answer_generated"`);
   });
 
-  it('noHit: 空配列は ="" で、fallback 未使用は NOT :* で表し、since を ISO で付ける', () => {
+  it('noHit: ピンの項目が無いことを NOT :* で選び、since を ISO で付ける', () => {
     expect(buildNoHitFilter('svc', SINCE)).toBe(
-      `${BASE} AND jsonPayload.event="chat.answer_generated" AND jsonPayload.checkedSpotIds="" AND NOT jsonPayload.fallbackSpotIdUsed:* AND timestamp>="2026-10-07T00:00:00.000Z"`,
+      `${BASE} AND jsonPayload.event="chat.answer_generated" AND NOT jsonPayload.checkedSpotIds:* AND timestamp>="2026-10-07T00:00:00.000Z"`,
     );
+  });
+
+  it('noHit: 空の配列は保存されないので ="" を使わない', () => {
+    expect(buildNoHitFilter('svc', SINCE)).not.toContain('checkedSpotIds=""');
+  });
+
+  it('noHit: fallbackSpotIdUsed を条件に使わない（null も「ある」と扱われ、ピンを立てた回答も外れるため）', () => {
+    expect(buildNoHitFilter('svc', SINCE)).not.toContain('fallbackSpotIdUsed');
+  });
+
+  it('noHit: 選ぶ項目は、保存された該当なしの見本に無く、ピンのある見本にはある', () => {
+    // フィルタが `NOT <項目>:*` で選ぶ項目名を、見本の形（保存後）と突き合わせる。
+    const field = NO_PIN_FIELD.replace('jsonPayload.', '');
+    expect(buildNoHitFilter('svc', SINCE)).toContain(`NOT ${NO_PIN_FIELD}:*`);
+    expect(STORED_NO_HIT_WITH_FALLBACK).not.toHaveProperty(field);
+    expect(STORED_NO_HIT_WITHOUT_FALLBACK).not.toHaveProperty(field);
+    expect(STORED_HIT).toHaveProperty(field);
   });
 
   it('error: 4 種を f="v" OR ... の形で括弧に入れる（field=("v1" OR "v2") の形は使わない）', () => {

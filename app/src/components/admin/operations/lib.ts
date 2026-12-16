@@ -1,8 +1,10 @@
 /**
  * 運用モニタリング画面の共有ユーティリティ。
  *
- * timestamp / userMessage / areaId 解決など、直近チャット・該当なし応答・アウトプットエラーの各ウィジェットで共通する小さな整形関数を集約。
+ * timestamp / userMessage / areaId 解決など、最近の質問・場所が出なかった質問・エラーになった質問の各ウィジェットで共通する小さな整形関数を集約。
  */
+
+import { areaSpotsPath } from '@/lib/adminPaths';
 
 // JST 固定で MM/DD HH:mm 表示。運用者は国内想定のためタイムゾーン切替は不要。
 // 過去 7 日のログを混在表示するため、日付が無いと「だいぶ前の事件」と気付けない問題があった
@@ -46,4 +48,17 @@ export function resolveAreaName(
 ): string {
   if (!areaId) return '不明';
   return areaNameMap.get(areaId) ?? '不明';
+}
+
+/**
+ * 場所が出なかった質問の行から、エリアの編集画面（スポットの配置の節）へのリンク先。
+ * エリアが取れない・エリアの一覧に無い（画面に「不明」と出る）行は null（リンクを付けない）。
+ * 「リンクを付ける ⇔ エリア名が出る」を保つため、条件は resolveAreaName と同じにする。
+ */
+export function noHitAreaHref(
+  areaId: string | undefined,
+  areaNameMap: ReadonlyMap<string, string>
+): string | null {
+  if (!areaId || !areaNameMap.has(areaId)) return null;
+  return areaSpotsPath(areaId);
 }

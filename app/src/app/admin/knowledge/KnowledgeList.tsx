@@ -15,8 +15,8 @@ import type { KnowledgeDoc } from '@/lib/types';
 
 function formatStatus(s: KnowledgeDoc['syncStatus']): string {
   if (s === 'pending') return '反映待ち';
-  if (s === 'synced') return '検索可';
-  return '失敗';
+  if (s === 'synced') return 'チャットで利用可能';
+  return '反映に失敗';
 }
 
 /** 保存済みの旧 syncError を中立な文言で表示するための対応表（保存データは書き換えない）。 */
@@ -43,7 +43,7 @@ function formatDate(ts: number): string {
 interface Props {
   initialDocs: KnowledgeDoc[];
   // 「再読み込み」で再取得する際に GET /api/knowledge?areaId=... の絞り込みに使う。
-  // 横断画面では GLOBAL_AREA_ID、エリア画面では当該 areaId、未指定（管理 TOP 等）は undefined。
+  // 全エリア共通のナレッジ画面では GLOBAL_AREA_ID、エリア画面では当該 areaId、未指定（管理 TOP 等）は undefined。
   areaId?: string;
 }
 
@@ -172,7 +172,7 @@ export default function KnowledgeList({ initialDocs, areaId }: Props) {
   }
 
   async function handleDelete(doc: KnowledgeDoc) {
-    if (!confirm(`「${doc.title}」を削除しますか？\n検索の索引からも削除されます。`)) {
+    if (!confirm(`「${doc.title}」を削除しますか？\nチャットでも使われなくなります。`)) {
       return;
     }
     setBusyId(doc.id);
@@ -196,7 +196,7 @@ export default function KnowledgeList({ initialDocs, areaId }: Props) {
   return (
     <section>
       <div className="flex items-center justify-between mb-3">
-        <h2 className="font-semibold">投入済み（{docs.length}件）</h2>
+        <h2 className="font-semibold">登録済み（{docs.length} 件）</h2>
         <button
           type="button"
           onClick={refresh}
@@ -248,11 +248,11 @@ export default function KnowledgeList({ initialDocs, areaId }: Props) {
                   </div>
                 </div>
                 <div className="text-xs text-gray-500 mt-1">
-                  {formatDate(d.createdAt)} ・ <span className="font-mono">{d.gcsPath}</span>
+                  <span title={d.gcsPath}>{formatDate(d.createdAt)}</span>
                 </div>
                 {d.syncStatus === 'pending' && (
                   <div className="text-xs text-amber-700 mt-1">
-                    ※ 索引への反映までに数分かかることがあります。反映までは AI が古い内容を返す可能性があります。
+                    ※ チャットで使われるまで数分かかることがあります。内容を直したときは、それまで前の内容で答えることがあります。
                   </div>
                 )}
                 {d.syncError && (

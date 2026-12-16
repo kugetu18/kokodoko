@@ -3,17 +3,17 @@
 /**
  * スポット編集フォーム用のラベル入力 UI。
  *
- * カタログ語のクリック選択と自由ラベル入力を 1 つのフォームにまとめた入力 UI。
+ * 定番のラベルのクリック選択と自由ラベル入力を 1 つのフォームにまとめた入力 UI。
  *
  * 構成:
  *   1. 上部: 選択中チップ（× で即削除）
- *   2. 中央: 4 層 + 必要に応じてドメインタブ。タブ切替でカタログ語のクリック選択
+ *   2. 中央: 4 つのタブ（設備・対象者・雰囲気・施設タイプ別）。タブ切替で定番のラベルをクリック選択
  *   3. 下部: 自由ラベル入力（Enter で追加）
- *   4. ガイダンス: ラベル件数・層バランスの簡易チェック
+ *   4. ガイダンス: ラベル件数・タブごとのバランスの簡易チェック
  *
  * 未実装の拡張候補:
  *   - Alt+1〜5 のタブ直接ジャンプ、矢印キーグリッド移動
- *   - 類似カタログ語のリアルタイム警告
+ *   - 似た定番ラベルのリアルタイム警告
  *   - 「最近使ったラベル」サジェストバー
  *   - 「前のスポットと同じラベル一式をコピー」ボタン
  *   - 選択中チップの D&D 並び替え
@@ -33,14 +33,14 @@ const LAYER_TABS: ReadonlyArray<{ key: SpotLabelLayer; label: string }> = [
   { key: 'equipment', label: '設備' },
   { key: 'audience', label: '対象者' },
   { key: 'atmosphere', label: '雰囲気' },
-  { key: 'domain', label: 'ドメイン' },
+  { key: 'domain', label: '施設タイプ別' },
 ];
 
 /** ドメイン enum → ユーザー向けラベル。タブ表示の補助に使う。 */
 const DOMAIN_LABEL: Record<SpotLabelDomain, string> = {
   shrine: '神社・寺院',
   zoo: '動物園',
-  'theme-park': 'テーマパーク',
+  'theme-park': 'テーマパーク・遊園地',
 };
 
 /** 推奨ラベル件数の下限・上限。ラベルはチャット検索の主な手がかりなので、少なすぎる・多すぎるを警告する。 */
@@ -53,7 +53,7 @@ interface Props {
   value: string[];
   /** 親フォームへ次の labels を通知 */
   onChange: (next: string[]) => void;
-  /** 編集中エリアの施設タイプ。指定すれば「ドメイン」タブはこの値の語彙のみ表示 */
+  /** 編集中エリアの施設タイプ。指定すれば「施設タイプ別」タブはこの値のラベルのみ表示 */
   domain?: SpotLabelDomain;
   /** フォーム全体の disabled 状態を伝搬 */
   disabled?: boolean;
@@ -136,7 +136,7 @@ export default function LabelInput({
       <div className="flex items-center justify-between text-xs text-gray-600">
         <span>
           選択中: <span className="font-semibold">{value.length}</span> /{' '}
-          推奨 {RECOMMENDED_MIN}〜{RECOMMENDED_MAX} 個
+          おすすめ {RECOMMENDED_MIN}〜{RECOMMENDED_MAX} 個
         </span>
         {domain && (
           <span className="text-gray-500">
@@ -148,7 +148,7 @@ export default function LabelInput({
       {/* 選択中チップ表示 */}
       <SelectedChips value={value} onRemove={toggle} disabled={disabled} />
 
-      {/* カタログ選択（4 層タブ） */}
+      {/* 定番のラベルの選択（4 つのタブ） */}
       <div className="border border-gray-200 rounded-md">
         <div role="tablist" className="flex border-b border-gray-200 bg-gray-50">
           {LAYER_TABS.map((tab) => {
@@ -176,7 +176,7 @@ export default function LabelInput({
         </div>
         <div className="p-2 flex flex-wrap gap-1.5">
           {visibleCatalog.length === 0 ? (
-            <p className="text-xs text-gray-500">この層のカタログ語はありません。</p>
+            <p className="text-xs text-gray-500">このタブのラベルはありません。</p>
           ) : (
             visibleCatalog.map((def) => {
               const selected = selectedSet.has(def.value);
@@ -205,7 +205,7 @@ export default function LabelInput({
       {/* 自由ラベル入力 */}
       <div className="space-y-1">
         <label className="block text-xs text-gray-600">
-          自由ラベル（カタログにない語を追加）
+          自由ラベル（一覧に無い語を追加）
         </label>
         <div className="flex gap-1">
           <input
@@ -266,7 +266,7 @@ function SelectedChips({
   if (value.length === 0) {
     return (
       <div className="text-xs text-gray-500 border border-dashed border-gray-300 rounded-md px-2 py-2">
-        まだラベルが付いていません。カタログから選ぶか、自由ラベルを追加してください。
+        まだラベルが付いていません。一覧から選ぶか、自由ラベルを追加してください。
       </div>
     );
   }
@@ -320,14 +320,14 @@ function buildGuidance(value: string[]): GuidanceEntry[] {
     entries.push({
       severity: 'warn',
       message:
-        'labels が空のままだとチャット検索で拾われません。適切なカタログ語が無い場合も自由ラベルで特徴を一つでも表明することを推奨します。',
+        'ラベルが無いと、名前で聞かれたとき以外はチャットで見つかりません。一覧に合う語が無ければ、自由ラベルで特徴を 1 つ以上付けてください。',
     });
     return entries;
   }
   if (value.length < RECOMMENDED_MIN) {
     entries.push({
       severity: 'warn',
-      message: `最低 ${RECOMMENDED_MIN} 個推奨（recall 向上のため）`,
+      message: `${RECOMMENDED_MIN} 個以上がおすすめです（チャットで見つかりやすくなります）`,
     });
   } else if (value.length >= TOO_MANY_THRESHOLD) {
     entries.push({
@@ -353,13 +353,13 @@ function buildGuidance(value: string[]): GuidanceEntry[] {
     entries.push({
       severity: 'warn',
       message:
-        '対象者系/雰囲気系のラベルを 1 つ以上推奨（recall 向上のため）',
+        '「対象者」か「雰囲気」のラベルも 1 つ以上付けるのがおすすめです（チャットで見つかりやすくなります）',
     });
   }
   if (domainCount >= 3) {
     entries.push({
       severity: 'info',
-      message: 'ドメイン系の過多はノイズになります。主たる属性のみに絞ることを推奨します。',
+      message: '「施設タイプ別」のラベルは、主なものだけに絞ってください（多すぎると案内がぶれます）。',
     });
   }
   return entries;

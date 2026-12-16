@@ -27,6 +27,7 @@ import {
   type FakeLlmResponse,
 } from '@/lib/llm/fake';
 import type { GenerateResult } from '@/lib/llm/types';
+import { NO_PIN_FIELD } from '@/lib/ops/cloudLoggingParse';
 import { __setKnowledgeSearchForTest } from '@/lib/search';
 import { createMemoryKnowledgeSearch, type MemoryKnowledgeSeed } from '@/lib/search/memory';
 import type { AnchorPoint, Area, KnowledgeDoc, Spot } from '@/lib/types';
@@ -795,6 +796,43 @@ describe('POST /api/chat: Stage1 → Stage2', () => {
     });
     expect(logOf('chat.answer_generated')).toMatchObject({
       checkedSpotIds: ['s2'],
+      fallbackSpotIdUsed: 'fb',
+    });
+  });
+
+  it('運用画面が選ぶ項目名（NO_PIN_FIELD）でログに書き、ピンが 0 件のときは空の配列で書く', async () => {
+    // 運用画面の「場所が出なかった質問」は NO_PIN_FIELD の項目が無いことで選ぶ。ログの項目名だけを
+    // 変えたときにこの試験が落ちるよう、名前は NO_PIN_FIELD から作り、直書きしない。
+    const field = NO_PIN_FIELD.replace('jsonPayload.', '');
+    setup({ respond: [stage1([]), stage2('お答えできません', [])] });
+    await post({ message: '質問', areaId: 'a1' });
+    const noPin = logOf('chat.answer_generated');
+    expect(noPin).toHaveProperty(field);
+    expect(noPin[field]).toEqual([]);
+
+    // ピンがあるときも、同じ名前の項目に id の配列が入る。
+    logs = [];
+    setup({ respond: [stage1(['s1']), stage2('こちら', [{ id: 's1', name: 'トイレ' }])] });
+    await post({ message: '質問', areaId: 'a1' });
+    expect(logOf('chat.answer_generated')[field]).toEqual(['s1']);
+  });
+
+  it('AI が fallbackSpotId だけを返すと、応答の spotIds は空で、ログは checkedSpotIds: [] と fallbackSpotIdUsed: "fb"', async () => {
+    // 運用画面の「場所が出なかった質問」は checkedSpotIds の項目が無いこと（空でも配列で書くこと）に頼るため、
+    // 通常のピンが無く案内窓口のピンだけの回答でも、checkedSpotIds を空の配列で書くことを固定する。
+    setup({
+      respond: [stage1([]), stage2('案内所でお尋ねください', [{ id: 'fb', name: '案内窓口' }])],
+    });
+    const res = await post({ message: '質問', areaId: 'a1' });
+    expect(await res.json()).toEqual({
+      success: true,
+      text: '案内所でお尋ねください',
+      citations: [],
+      spotIds: [],
+      fallbackSpotId: 'fb',
+    });
+    expect(logOf('chat.answer_generated')).toMatchObject({
+      checkedSpotIds: [],
       fallbackSpotIdUsed: 'fb',
     });
   });

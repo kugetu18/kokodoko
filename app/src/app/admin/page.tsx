@@ -23,7 +23,7 @@ export default async function AdminHome() {
         <div>
           <h1 className="text-xl font-bold">管理画面</h1>
           <p className="text-sm text-gray-600">
-            エリア・マップ画像・スポット・QRアンカー・ナレッジを登録します。
+            エリア・マップ画像・スポット・QR アンカー・ナレッジを登録します。
           </p>
         </div>
         <div className="flex flex-col items-end gap-1">
@@ -49,7 +49,7 @@ export default async function AdminHome() {
             href="/admin/knowledge"
             className="text-sm text-blue-600 hover:underline whitespace-nowrap"
           >
-            全エリア横断ナレッジ管理へ →
+            全エリア共通のナレッジ →
           </Link>
         </div>
       </div>
@@ -68,7 +68,7 @@ export default async function AdminHome() {
                 >
                   <span className="font-medium">{area.name}</span>
                   <span className="text-xs text-gray-500 ml-2">
-                    {area.mapImagePath ? 'マップ済' : 'マップ未'}
+                    {area.mapImagePath ? 'マップあり' : 'マップなし'}
                   </span>
                 </Link>
                 <AreaListActions areaId={area.id} />

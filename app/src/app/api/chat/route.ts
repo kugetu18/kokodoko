@@ -440,8 +440,9 @@ async function handleChat(
       aiSpots,
       checkedSpotIds: split.spotIds,
       fallbackSpotIdUsed: split.fallbackSpotId ?? null,
-      // 「該当なし」応答（spotIds 空 + fallbackSpotId 未使用）は labels 補強の主要シグナル。
-      // 別フィールドにせず、上記 2 つの組み合わせで検出する。
+      // 通常のピンが空の回答は、labels 補強の主要シグナル。別フィールドにせず checkedSpotIds で検出する。
+      // Cloud Logging は空の配列を保存しないので、運用画面の「場所が出なかった質問」の一覧は
+      // checkedSpotIds の項目が無いことで選ぶ。この項目を消したり名前を変えたりすると、全件が該当なしに見える。
       textPreview: answerText.slice(0, 200),
       stage1Usage,
       stage2Usage,

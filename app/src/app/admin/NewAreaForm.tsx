@@ -5,9 +5,9 @@ import { useRouter } from 'next/navigation';
 import type { SpotLabelDomain } from '@/lib/types';
 
 // 施設タイプの選択肢。SpotLabelDomain と同じ enum をユーザー向けラベル付きで列挙する。
-// 「未設定」を選んだ場合は domain フィールドを送らない（全ドメイン語彙が選べる汎用扱い）。
+// 「未設定」を選んだ場合は domain フィールドを送らない（すべての施設タイプのラベルが選べる扱い）。
 const DOMAIN_OPTIONS: ReadonlyArray<{ value: SpotLabelDomain | ''; label: string }> = [
-  { value: '',           label: '未設定（汎用施設）' },
+  { value: '',           label: '未設定（すべての施設タイプ）' },
   { value: 'shrine',     label: '神社・寺院' },
   { value: 'zoo',        label: '動物園' },
   { value: 'theme-park', label: 'テーマパーク・遊園地' },
@@ -59,7 +59,7 @@ export default function NewAreaForm() {
         className="border border-gray-300 rounded-md px-3 py-2 text-sm"
         value={domain}
         onChange={(e) => setDomain(e.target.value as SpotLabelDomain | '')}
-        title="施設タイプ：選んだタイプ専用のラベル語彙が管理画面のドメインタブに表示されます"
+        title="施設タイプ：選ぶと、スポットのラベルの「施設タイプ別」タブに、そのタイプ向けのラベルが出ます"
       >
         {DOMAIN_OPTIONS.map((opt) => (
           <option key={opt.value || 'none'} value={opt.value}>

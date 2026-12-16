@@ -3,6 +3,7 @@
  */
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { AREA_SPOTS_SECTION_ID } from '@/lib/adminPaths';
 import { getRepositories } from '@/lib/data';
 import type { AnchorPoint, Area, Spot, SpotLabelDomain } from '@/lib/types';
 import MapEditor from '@/components/MapEditor';
@@ -54,11 +55,11 @@ export default async function AreaDetail({ params }: Params) {
         <div>
           <h1 className="text-xl font-bold mb-1">{area.name}</h1>
           <p className="text-xs text-gray-500">
-            areaId: <span className="font-mono">{area.id}</span>
+            エリア ID: <span className="font-mono">{area.id}</span>
             <span className="ml-3">
               施設タイプ:{' '}
               <span className="font-medium text-gray-700">
-                {area.domain ? DOMAIN_LABEL[area.domain] : '未設定（汎用）'}
+                {area.domain ? DOMAIN_LABEL[area.domain] : '未設定（すべての施設タイプ）'}
               </span>
             </span>
           </p>
@@ -89,20 +90,21 @@ export default async function AreaDetail({ params }: Params) {
       </section>
 
       {area.mapImagePath ? (
-        <section className="border border-gray-200 rounded-md p-4 mb-6">
-          <h2 className="font-semibold mb-3">スポット・QRアンカー配置</h2>
+        // 運用モニタリングの「スポットを見直す」リンクの行き先。着地した節の上に少し余白を残す。
+        <section id={AREA_SPOTS_SECTION_ID} className="scroll-mt-4 border border-gray-200 rounded-md p-4 mb-6">
+          <h2 className="font-semibold mb-3">スポット・QR アンカー配置</h2>
           <MapEditor area={area} initialSpots={spots} initialAnchors={anchors} />
         </section>
       ) : (
-        <p className="text-sm text-gray-500 mb-6">
+        <p id={AREA_SPOTS_SECTION_ID} className="scroll-mt-4 text-sm text-gray-500 mb-6">
           マップ画像をアップロードするとスポット配置UIが表示されます。
         </p>
       )}
 
       <section className="border border-gray-200 rounded-md p-4">
-        <h2 className="font-semibold mb-1">該当なし応答の設定</h2>
+        <h2 className="font-semibold mb-1">答えられないときの返答</h2>
         <p className="text-xs text-gray-500 mb-3">
-          AI が「答えられない」と判断した質問への応答を、エリアごとにカスタマイズできます。
+          AI が答えられないと判断したときに返す文を、エリアごとに決められます。来館者の言葉に訳して返します。
         </p>
         <FallbackForm area={area} spots={spots} />
       </section>

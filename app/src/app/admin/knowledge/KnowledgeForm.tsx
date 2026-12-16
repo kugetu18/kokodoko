@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 
 interface Props {
-  // 投入時に紐付けるエリア ID。横断ナレッジ画面では GLOBAL_AREA_ID を渡す。
+  // 登録時に紐付けるエリア ID。全エリア共通のナレッジ画面では GLOBAL_AREA_ID を渡す。
   areaId: string;
 }
 
@@ -32,16 +32,16 @@ export default function KnowledgeForm({ areaId }: Props) {
         body: JSON.stringify({ title, content, areaId }),
       });
       const data = await res.json();
-      if (!data.success) throw new Error(data.error || '投入に失敗しました');
+      if (!data.success) throw new Error(data.error || '登録に失敗しました');
       setTitle('');
       setContent('');
       const synced: string | undefined = data.doc?.syncStatus;
       if (synced === 'failed') {
-        // 保存はされているが索引への登録に失敗した（詳細は一覧の「エラー」に出る）。
-        // 再投入すると重複になるので、保存済みであることを明記する。
+        // 保存はされているがチャットで使える状態にできなかった（詳細は一覧の「エラー」に出る）。
+        // もう一度登録すると二重になるので、保存済みであることを明記する。
         setError(
-          `登録しましたが、索引への反映に失敗しました: ${data.doc?.syncError || '原因は不明です'}。` +
-            'もう一度投入すると重複になるので、やり直すときは一覧の「編集」から更新してください',
+          `登録しましたが、チャットで使える状態にできませんでした（${data.doc?.syncError || '原因は不明です'}）。` +
+            'もう一度登録すると二重になるので、一覧の「編集」から保存し直してください。',
         );
       } else if (synced === 'synced') {
         setInfo('登録しました。すぐにチャットで使われます');
@@ -50,7 +50,7 @@ export default function KnowledgeForm({ areaId }: Props) {
       }
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '投入に失敗しました');
+      setError(err instanceof Error ? err.message : '登録に失敗しました');
     } finally {
       setBusy(false);
     }
@@ -91,7 +91,7 @@ export default function KnowledgeForm({ areaId }: Props) {
         disabled={busy}
         className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md disabled:opacity-50"
       >
-        {busy ? '投入中…' : 'ナレッジを投入'}
+        {busy ? '登録中…' : 'ナレッジを登録'}
       </button>
     </form>
   );

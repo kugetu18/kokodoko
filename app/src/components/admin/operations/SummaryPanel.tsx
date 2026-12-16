@@ -1,11 +1,11 @@
 /**
- * 運用モニタリング画面のサマリパネル（自由ラベル昇格候補ウィジェットと並ぶ右カラム）。
+ * 運用モニタリング画面のまとめのパネル（よく使われている自由ラベルのウィジェットと並ぶ右カラム）。
  *
  * 表示項目：
- *   - 平均コスト ¥X.XX / req（直近 10 件の estimatedCostJpy 単純平均）
- *   - 過去 24h リクエスト数（chat.answer_generated の件数）
+ *   - 費用の目安の平均 1 問あたり ¥X.XX（最近の 10 件の estimatedCostJpy 単純平均）
+ *   - 過去 24 時間に答えた質問の数（chat.answer_generated の件数。エラーで終わった質問は数えない）
  *
- * 平均コストは RecentChatsWidget が受け取る entries から算出する。
+ * 費用の平均は RecentChatsWidget が受け取る entries から算出する。
  * ログの照会に失敗したケースは errorMessage（赤字）、照会が設定されていないケースは
  * unavailableMessage（灰色）を受け取って fallback 表示する。
  */
@@ -44,7 +44,7 @@ export default function SummaryPanel({
   return (
     <section className="border border-gray-200 rounded-md p-4">
       <header className="mb-3">
-        <h2 className="font-semibold">サマリ（直近）</h2>
+        <h2 className="font-semibold">まとめ（最近）</h2>
       </header>
 
       {errorMessage ? (
@@ -54,13 +54,13 @@ export default function SummaryPanel({
       ) : (
         <dl className="space-y-3">
           <div>
-            <dt className="text-xs text-gray-500">平均コスト（直近 10 件）</dt>
+            <dt className="text-xs text-gray-500">費用の目安の平均（最近の 10 件のうち、費用が記録された質問）</dt>
             <dd className="text-lg font-semibold">
-              {avg === null ? '-' : `¥${avg.toFixed(2)} / req`}
+              {avg === null ? '-' : `1 問あたり ¥${avg.toFixed(2)}`}
             </dd>
           </div>
           <div>
-            <dt className="text-xs text-gray-500">過去 24h リクエスト数</dt>
+            <dt className="text-xs text-gray-500">過去 24 時間に答えた質問の数</dt>
             <dd className="text-lg font-semibold">
               {requestCountLast24h === null
                 ? '-'

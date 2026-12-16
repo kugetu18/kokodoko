@@ -41,7 +41,7 @@ export const COUNT_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** 障害の文言（赤字）。 */
 export const CHAT_LOG_ERROR_MESSAGE = 'データの取得に失敗しました。';
 /** 未設定の文言（灰色）。 */
-export const CHAT_LOG_UNAVAILABLE_MESSAGE = 'ログの照会は設定されていません（LOG_QUERY=none）。';
+export const CHAT_LOG_UNAVAILABLE_MESSAGE = 'この環境では、チャットの記録を読む設定になっていません。';
 
 function describeError(e: unknown): string {
   return e instanceof Error ? e.message : String(e);

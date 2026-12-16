@@ -11,7 +11,7 @@
  * 「0 件」「未設定」「障害」を型の上で区別するため、none の実装も空配列は返さない。
  */
 
-/** チャットのエラー 4 種（運用画面のアウトプットエラー一覧の対象）。 */
+/** チャットのエラー 4 種（運用画面の「エラーになった質問」一覧の対象）。 */
 export const CHAT_ERROR_EVENTS = [
   'chat.max_tokens_truncated',
   'chat.answer_parse_failed',
@@ -21,7 +21,7 @@ export const CHAT_ERROR_EVENTS = [
 
 export type ChatErrorEvent = (typeof CHAT_ERROR_EVENTS)[number];
 
-// 運用画面の直近チャット一覧と該当なし応答一覧が必要とするフィールド集合。chat.answer_generated の jsonPayload を
+// 運用画面の最近の質問の一覧と、場所が出なかった質問の一覧が必要とするフィールド集合。chat.answer_generated の jsonPayload を
 // そのまま型付けすると無関係なフィールドが多すぎるため、UI で使うものだけ抽出する。
 export interface ChatLogEntry {
   insertId: string;
@@ -31,11 +31,12 @@ export interface ChatLogEntry {
   areaId?: string;
   userMessage?: string;
   estimatedCostJpy?: number;
+  // Cloud Logging は空の配列を保存しないので、ピンが 0 本の回答では無い。
   checkedSpotIds?: string[];
   fallbackSpotIdUsed?: string | null;
 }
 
-// アウトプットエラー一覧用。表示時に種別バッジを出すため event を必ず保持する。
+// 「エラーになった質問」一覧用。表示時に種別バッジを出すため event を必ず保持する。
 export interface ChatErrorLogEntry extends ChatLogEntry {
   event: ChatErrorEvent | string;
   errorMessage?: string;
@@ -58,7 +59,7 @@ export interface ChatCount {
 export interface ChatLogQuery {
   /** chat.answer_generated の新しい順。最大 limit 件。 */
   recentChats(opts: { limit: number }): Promise<ChatLogQueryResult<ChatLogEntry[]>>;
-  /** 該当なし応答（checkedSpotIds が空かつ fallback 未使用）。since 以降の新しい順。最大 limit 件。 */
+  /** 場所が出なかった質問（通常のピンが 1 本も立たなかった回答。該当なしのときのピンの有無は問わない）。since 以降の新しい順。最大 limit 件。 */
   noHitChats(opts: { limit: number; since: Date }): Promise<ChatLogQueryResult<ChatLogEntry[]>>;
   /** 出力エラー 4 種（CHAT_ERROR_EVENTS）。since 以降の新しい順。最大 limit 件。 */
   errorChats(opts: { limit: number; since: Date }): Promise<ChatLogQueryResult<ChatErrorLogEntry[]>>;

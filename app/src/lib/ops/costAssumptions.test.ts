@@ -33,7 +33,7 @@ describe('describeCostAssumptions', () => {
   it('設定済みなら、モデル名・4 つの単価・為替を読みやすい形で出し、一文は出さない', () => {
     const display = describeCostAssumptions(FULL);
     expect(display.rows).toEqual([
-      { label: '回答生成のモデル', value: 'test-model', tone: 'normal' },
+      { label: '答えを作る AI のモデル', value: 'test-model', tone: 'normal' },
       { label: '入力の単価（100 万トークンあたり）', value: '$0.30', tone: 'normal' },
       { label: '出力の単価（100 万トークンあたり）', value: '$2.50', tone: 'normal' },
       { label: 'キャッシュ読みの単価（100 万トークンあたり）', value: '$0.03', tone: 'normal' },
@@ -104,7 +104,7 @@ describe('describeCostAssumptions', () => {
     ]);
   });
 
-  it('値が不正な行は理由つきで赤く示し、費用が「-」になる旨に変数名を出す', () => {
+  it('値が不正な行は理由つきで赤く示し、費用が「-」になる旨に行の名前と変数名を出す', () => {
     const display = describeCostAssumptions({
       ...FULL,
       llmPriceInputPerMUsd: invalid('LLM_PRICE_INPUT_PER_M_USD'),
@@ -112,18 +112,18 @@ describe('describeCostAssumptions', () => {
     });
     expect(display.rows[1]).toEqual({
       label: '入力の単価（100 万トークンあたり）',
-      value: '設定の値が不正（数値として読めません）',
+      value: '設定の値に誤り（数として読めません）',
       tone: 'error',
     });
     expect(display.rows[5]).toEqual({
       label: '為替（1 米ドルあたり）',
-      value: '設定の値が不正（負の値です）',
+      value: '設定の値に誤り（マイナスの値です）',
       tone: 'error',
     });
     // 不正があるときは、キャッシュの注記は出さない（費用自体が出ないため）。
     expect(display.notices).toEqual([
       {
-        text: '設定の値が不正なため、費用は「-」と表示されます（対象: LLM_PRICE_INPUT_PER_M_USD、COST_ESTIMATE_USD_JPY）。',
+        text: '設定の値に誤りがあるため、費用は「-」と表示されます（対象: 入力の単価（LLM_PRICE_INPUT_PER_M_USD）、為替（COST_ESTIMATE_USD_JPY））。',
         tone: 'error',
       },
     ]);

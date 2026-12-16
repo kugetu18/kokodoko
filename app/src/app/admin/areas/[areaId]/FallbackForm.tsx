@@ -1,10 +1,10 @@
 'use client';
 
 /**
- * エリアごとの「該当なし応答」設定フォーム。
+ * エリアごとの「答えられないときの返答」設定フォーム。
  *
- * - fallbackMessage: AI が該当なし時に返す文言（200字程度）
- * - fallbackSpotId: 該当なし時にピン立てするスポット id（同エリア内）
+ * - fallbackMessage: AI が答えられないときに返す文（200字まで）
+ * - fallbackSpotId: 答えられないときにピンを立てるスポット id（同エリア内）
  *
  * 保存時のバリデーション:
  *   - fallbackSpotId 指定 + fallbackMessage 空 → クライアント側でエラー（API 側でも二重チェック）
@@ -40,7 +40,7 @@ export default function FallbackForm({ area, spots }: Props) {
 
     // クライアント側バリデーション（UI 即時フィードバック用、API 側でも検証する）
     if (trimmedSpotId && !trimmedMessage) {
-      setError('ピンを指定する場合は文言も入力してください');
+      setError('ピンを立てるときは、返す文も入力してください');
       return;
     }
 
@@ -70,7 +70,7 @@ export default function FallbackForm({ area, spots }: Props) {
     <form onSubmit={handleSubmit} className="space-y-3">
       <div>
         <label className="block text-sm font-medium text-gray-700 mb-1">
-          該当なし時の文言（fallbackMessage）
+          答えられないときに返す文
         </label>
         <textarea
           className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm"
@@ -81,13 +81,13 @@ export default function FallbackForm({ area, spots }: Props) {
           maxLength={200}
         />
         <p className="text-xs text-gray-500 mt-1">
-          空欄なら「申し訳ございません、ご質問の内容についてはお答えできかねます。」が使われます（最大200文字）。
+          空欄なら「申し訳ございません、ご質問の内容についてはお答えできかねます。」を返します（200 文字まで）。
         </p>
       </div>
 
       <div>
         <label className="block text-sm font-medium text-gray-700 mb-1">
-          該当なし時にピン立てするスポット（fallbackSpotId）
+          そのときマップにピンを立てるスポット
         </label>
         <select
           className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm bg-white"
@@ -102,7 +102,7 @@ export default function FallbackForm({ area, spots }: Props) {
           ))}
         </select>
         <p className="text-xs text-gray-500 mt-1">
-          インフォメーションカウンター等を指定すると、該当なし応答時にそのスポットがピン立てされます。文言（上欄）も必須です。
+          案内所などを選ぶと、答えられないときにそのスポットにピンを立てます。上の「返す文」も入力してください。
         </p>
       </div>
 

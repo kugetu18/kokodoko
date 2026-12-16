@@ -1,5 +1,5 @@
 /**
- * 運用画面（/admin/operations）に出す「費用の見積もりの前提」の文言を、今のサーバーの設定から作る純粋な関数。
+ * 運用画面（/admin/operations）に出す「費用の目安の計算条件」の文言を、今のサーバーの設定から作る純粋な関数。
  *
  * 画面の部品（.tsx）は試験の対象外なので、表示の分岐はここに集めて試験する。
  * 費用が「-」になる条件は、チャット API の単価の読み取り（readTokenPrices）に合わせている:
@@ -54,8 +54,8 @@ export const COST_FOOTNOTE =
 
 /** 不正な値の理由の説明。 */
 const INVALID_REASON_TEXT: Record<InvalidEnvNumber['reason'], string> = {
-  not_a_number: '数値として読めません',
-  negative: '負の値です',
+  not_a_number: '数として読めません',
+  negative: 'マイナスの値です',
 };
 
 // 単価の表示。小数点以下は 2 桁以上にそろえ、細かい単価（0.0375 など）は 6 桁まで残す。
@@ -75,7 +75,7 @@ function describeNumber(
   format: (n: number) => string
 ): { value: string; tone: CostAssumptionTone } {
   if (isInvalidEnvNumber(value)) {
-    return { value: `設定の値が不正（${INVALID_REASON_TEXT[value.reason]}）`, tone: 'error' };
+    return { value: `設定の値に誤り（${INVALID_REASON_TEXT[value.reason]}）`, tone: 'error' };
   }
   if (value === undefined) return { value: UNSET_LABEL, tone: 'muted' };
   return { value: format(value), tone: 'normal' };
@@ -83,7 +83,7 @@ function describeNumber(
 
 /** モデル名を読む。未設定で throw されたら「未設定」にする。 */
 function readModel(source: CostAssumptionsSource): CostAssumptionRow {
-  const label = '回答生成のモデル';
+  const label = '答えを作る AI のモデル';
   try {
     return { label, value: source.llmModel, tone: 'normal' };
   } catch {
@@ -91,7 +91,7 @@ function readModel(source: CostAssumptionsSource): CostAssumptionRow {
   }
 }
 
-/** 今の設定から、費用の見積もりの前提の表示を作る。 */
+/** 今の設定から、費用の目安の計算条件の表示を作る。 */
 export function describeCostAssumptions(source: CostAssumptionsSource): CostAssumptionsDisplay {
   const input = source.llmPriceInputPerMUsd;
   const output = source.llmPriceOutputPerMUsd;
@@ -100,26 +100,31 @@ export function describeCostAssumptions(source: CostAssumptionsSource): CostAssu
   const usdJpy = source.costEstimateUsdJpy;
 
   const formatUsd = (n: number) => USD_FORMATTER.format(n);
-  const priceRows: Array<[string, OptionalEnvNumber, (n: number) => string]> = [
-    ['入力の単価（100 万トークンあたり）', input, formatUsd],
-    ['出力の単価（100 万トークンあたり）', output, formatUsd],
-    ['キャッシュ読みの単価（100 万トークンあたり）', cachedInput, formatUsd],
-    ['キャッシュ書きの単価（100 万トークンあたり）', cacheWrite, formatUsd],
-    ['為替（1 米ドルあたり）', usdJpy, (n) => `${JPY_RATE_FORMATTER.format(n)} 円`],
+  // [行の名前, 行の名前に付ける単位の説明, 値, 値の表示]。単位の説明は行の名前だけ（注記では使わない）。
+  const priceRows: Array<[string, string, OptionalEnvNumber, (n: number) => string]> = [
+    ['入力の単価', '（100 万トークンあたり）', input, formatUsd],
+    ['出力の単価', '（100 万トークンあたり）', output, formatUsd],
+    ['キャッシュ読みの単価', '（100 万トークンあたり）', cachedInput, formatUsd],
+    ['キャッシュ書きの単価', '（100 万トークンあたり）', cacheWrite, formatUsd],
+    ['為替', '（1 米ドルあたり）', usdJpy, (n) => `${JPY_RATE_FORMATTER.format(n)} 円`],
   ];
   const rows: CostAssumptionRow[] = [
     readModel(source),
-    ...priceRows.map(([label, value, format]) => ({ label, ...describeNumber(value, format) })),
+    ...priceRows.map(([name, unit, value, format]) => ({
+      label: `${name}${unit}`,
+      ...describeNumber(value, format),
+    })),
   ];
 
-  // 不正な値（変数名つき）。1 つでもあれば、費用は出ない。
-  const invalidNames = [input, output, cachedInput, cacheWrite, usdJpy]
-    .filter(isInvalidEnvNumber)
-    .map((v) => v.name);
+  // 不正な値。画面の行の名前に環境変数名を添えて示す（職員は行の名前で、開発者は変数名で追える）。
+  // 1 つでもあれば、費用は出ない。
+  const invalidNames = priceRows.flatMap(([name, , value]) =>
+    isInvalidEnvNumber(value) ? [`${name}（${value.name}）`] : []
+  );
   const notices: CostAssumptionNotice[] = [];
   if (invalidNames.length > 0) {
     notices.push({
-      text: `設定の値が不正なため、費用は「-」と表示されます（対象: ${invalidNames.join('、')}）。`,
+      text: `設定の値に誤りがあるため、費用は「-」と表示されます（対象: ${invalidNames.join('、')}）。`,
       tone: 'error',
     });
   }

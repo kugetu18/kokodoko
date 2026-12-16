@@ -1,7 +1,7 @@
 'use client';
 
 /**
- * ピン施設名ラベル（エリア既定）の表示/非表示トグル。
+ * ピンの名前の表示（エリア全体）の表示/非表示トグル。
  * エリア全体の設定なので、スポット編集パネルから外し
  * 「マップ画像」section に置く（MapEditor から移設）。
  *
@@ -37,7 +37,7 @@ export default function SpotLabelDefaultControl({ areaId, initialValue }: Props)
         body: JSON.stringify({ spotLabelDefault: next }),
       });
       const data = await res.json();
-      if (!data.success) throw new Error(data.error || 'エリア既定の保存に失敗しました');
+      if (!data.success) throw new Error(data.error || '保存に失敗しました');
       // MapEditor のピンプレビューに反映させるため、サーバー側 area を再取得。
       router.refresh();
     } catch (e) {
@@ -51,10 +51,10 @@ export default function SpotLabelDefaultControl({ areaId, initialValue }: Props)
   return (
     <div className="rounded-md bg-gray-50 border border-gray-200 p-2 text-xs">
       <div className="font-semibold text-gray-700 mb-1">
-        ピン施設名ラベル（エリア既定）
+        ピンの名前の表示（エリア全体）
       </div>
       <p className="text-[11px] text-gray-500 mb-1">
-        一括の初期値。マップ全体に施設名が印字済みなら「非表示」に。各ピンの個別設定が優先されます。
+        マップ画像に施設名が書いてあるなら「非表示」に。スポットごとの設定があれば、そちらが優先されます。
       </p>
       <div className="inline-flex rounded border border-gray-300 overflow-hidden">
         {(['show', 'hide'] as const).map((v) => (

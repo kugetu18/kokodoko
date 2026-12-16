@@ -35,19 +35,19 @@ const SPOT_IMAGE_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 
 interface SpotFormState {
   name: string;
-  // カタログ語と自由ラベルが混在する文字列配列。空配列も保存可（任意項目）。
+  // 定番のラベルと自由ラベルが混在する文字列配列。空配列も保存可（任意項目）。
   labels: string[];
   description: string;
   url: string;            // 公式ページ等の外部リンク（任意。空なら保存しない）
-  labelVisibility: 'inherit' | 'show' | 'hide'; // ピン施設名ラベルの個別設定
+  labelVisibility: 'inherit' | 'show' | 'hide'; // ピンの名前の表示（スポットごとの設定）
 }
 
-// ラベル個別設定の選択肢（フォーム / 一覧行で共用）
+// ピンの名前の表示（スポットごとの設定）の選択肢（フォーム / 一覧行で共用）
 const LABEL_VISIBILITY_OPTIONS: {
   value: 'inherit' | 'show' | 'hide';
   label: string;
 }[] = [
-  { value: 'inherit', label: 'エリア既定に従う' },
+  { value: 'inherit', label: 'エリアの設定に合わせる' },
   { value: 'show', label: '表示' },
   { value: 'hide', label: '非表示' },
 ];
@@ -160,7 +160,7 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
     return sortedSpots.filter((s) => s.name.toLowerCase().includes(q));
   }, [sortedSpots, spotFilter]);
 
-  // ピン施設名ラベルのエリア既定は area prop 直参照（編集 UI は外側のページに移動）。
+  // ピンの名前の表示のエリア全体の設定は area prop 直参照（編集 UI は外側のページに移動）。
   // 'hide' 以外は undefined ＝ 表示既定として isSpotLabelShown に渡す。
   const areaForLabel = useMemo(
     () => ({ spotLabelDefault: area.spotLabelDefault === 'hide' ? ('hide' as const) : undefined }),
@@ -319,7 +319,7 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
       return;
     }
     if (!anchorForm.label.trim()) {
-      setError('ラベルは必須です');
+      setError('名前を入力してください');
       return;
     }
     setBusy(true);
@@ -335,7 +335,7 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
         }),
       });
       const data = await res.json();
-      if (!data.success) throw new Error(data.error || 'アンカー作成に失敗しました');
+      if (!data.success) throw new Error(data.error || 'QR アンカーの保存に失敗しました');
       setAnchors((prev) => [...prev, data.anchor]);
       setAnchorForm(EMPTY_ANCHOR_FORM);
       setPendingPos(null);
@@ -366,7 +366,7 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
   }
 
   async function deleteAnchor(id: string) {
-    if (!confirm('このアンカーを削除しますか？')) return;
+    if (!confirm('この QR アンカーを削除しますか？')) return;
     setBusy(true);
     try {
       const res = await fetch(`/api/anchors/${id}`, { method: 'DELETE' });
@@ -391,7 +391,7 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
         body: JSON.stringify({ labelVisibility: value }),
       });
       const data = await res.json();
-      if (!data.success) throw new Error(data.error || 'ラベル設定の保存に失敗しました');
+      if (!data.success) throw new Error(data.error || 'ピンの名前の表示の保存に失敗しました');
       setSpots((prev) => prev.map((s) => (s.id === id ? data.spot : s)));
     } catch (e) {
       setError(e instanceof Error ? e.message : '保存に失敗しました');
@@ -446,7 +446,7 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
             accentColor="#1d4ed8"
           />
           <VisibilityToggle
-            label="アンカー"
+            label="QR アンカー"
             value={anchorVisibility}
             onChange={setAnchorVisibility}
             accentColor="#15803d"
@@ -553,7 +553,7 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
                 : 'bg-white text-gray-700 border-gray-300'
             }`}
           >
-            QRアンカー
+            QR アンカー
           </button>
         </div>
 
@@ -563,7 +563,7 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
           </div>
         )}
 
-        {/* フォーム領域（D）: SpotForm／画像／エリア既定を含む。md 以上は一覧と
+        {/* フォーム領域（D）: SpotForm／画像／エリア全体の設定を含む。md 以上は一覧と
             独立した内部スクロールにし、常に可視。デスクトップでは編集開始時の
             ページ移動が不要になる（名前欄フォーカスでこの領域内のみ調整）。 */}
         <div className="space-y-4 md:flex-[3_1_0%] md:min-h-0 md:overflow-y-auto md:pr-1 pb-2">
@@ -680,7 +680,7 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
               </li>
             )}
             {visibleSpots.map((s) => {
-              // 現在の実効ラベル表示（個別設定→無ければエリア既定）。行のドット色で即判別。
+              // 現在の実効的な名前の表示（スポットごとの設定→無ければエリア全体の設定）。行のドット色で即判別。
               const labelShown = isSpotLabelShown(s, areaForLabel);
               return (
                 <li
@@ -694,7 +694,7 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
                       className={`inline-block w-2 h-2 rounded-full mr-1 ${
                         labelShown ? 'bg-blue-700' : 'bg-gray-300'
                       }`}
-                      title={labelShown ? 'ラベル表示中' : 'ラベル非表示'}
+                      title={labelShown ? '名前を表示中' : '名前を非表示'}
                     />
                     {s.name}
                     <span className="text-xs text-gray-500 ml-1">
@@ -711,12 +711,12 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
                         )
                       }
                       disabled={busy}
-                      title="ピン施設名ラベル（個別設定）"
+                      title="ピンの名前の表示（このスポット）"
                       className="border border-gray-300 rounded px-1 py-0.5 text-[11px] bg-white disabled:opacity-50"
                     >
-                      <option value="inherit">ラベル:既定</option>
-                      <option value="show">ラベル:表示</option>
-                      <option value="hide">ラベル:非表示</option>
+                      <option value="inherit">名前:エリアの設定</option>
+                      <option value="show">名前:表示</option>
+                      <option value="hide">名前:非表示</option>
                     </select>
                     <button
                       type="button"
@@ -739,7 +739,7 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
               );
             })}
           </ul>
-          <h3 className="text-sm font-semibold mt-4 mb-2">登録済みアンカー ({anchors.length})</h3>
+          <h3 className="text-sm font-semibold mt-4 mb-2">登録済みの QR アンカー ({anchors.length})</h3>
           <ul className="space-y-1 text-sm">
             {anchors.length === 0 && <li className="text-gray-500">まだありません</li>}
             {anchors.map((a) => (
@@ -850,7 +850,7 @@ function VisibilityToggle({
 }) {
   const options: { value: Visibility; label: string }[] = [
     { value: 'visible', label: '表示' },
-    { value: 'dim', label: '薄表示' },
+    { value: 'dim', label: 'うすく表示' },
     { value: 'hidden', label: '非表示' },
   ];
   return (
@@ -901,7 +901,7 @@ function SpotForm({
   editingName: string | null;
   // A: 編集開始時のフォーカス先（親が保持する名前入力 ref）
   nameRef?: React.RefObject<HTMLInputElement>;
-  // ラベル入力 UI のドメインタブフィルタに使う（Area.domain）。未設定なら全ドメイン表示。
+  // ラベル入力 UI の「施設タイプ別」タブの絞り込みに使う（Area.domain）。未設定なら全施設タイプ分を表示。
   domain?: Area['domain'];
 }) {
   const isEdit = !!editingName;
@@ -946,8 +946,8 @@ function SpotForm({
       <div>
         <label className="block text-xs text-gray-600 mb-0.5">ラベル</label>
         <p className="text-[11px] text-gray-500 mb-1">
-          設備・対象者・雰囲気・ドメインの 4 層カタログから選ぶか、カタログにない語は自由ラベルで追加。
-          チャット検索（Stage1）はこのラベルで絞り込みます（説明文は応答生成時のみ参照）。
+          下の一覧から選ぶか、一覧に無い語は自由ラベルで足してください。
+          チャットで場所を探すときは、スポットの名前とこのラベルだけを見ます（説明は答えの文を作るときに使います）。
         </p>
         <LabelInput
           value={value.labels}
@@ -960,12 +960,12 @@ function SpotForm({
       <div>
         <label className="block text-xs text-gray-600 mb-0.5">説明</label>
         <p className="text-[11px] text-gray-500 mb-1">
-          AI 回答時に引用される自由文。営業時間・雰囲気・おすすめポイントなど。
-          自然文クエリ（「ゆったりした景観の場所」など）のニュアンス判定にも使われる
+          AI が答えの文を作るときに使います。営業時間・雰囲気・おすすめなど。
+          候補に挙がったスポットのうち、どれを案内するかを決める手がかりにもなります。
         </p>
         <p className="text-[11px] text-amber-700 mb-1">
-          ※ 公式ページの URL は説明欄ではなく下の「公式ページ URL」欄へ。説明欄に URL を書くと
-          毎チャットで AI 入力に乗りコスト・精度に影響します（既存分はこの機会に URL 欄へ移動を）。
+          ※ 公式ページの URL は、説明ではなく下の「公式ページ URL」欄に書いてください。
+          説明に URL があると、AI の費用が増えたり、答えが乱れたりします。
         </p>
         <textarea
           className="w-full border border-gray-300 rounded-md px-2 py-1 h-20"
@@ -978,7 +978,7 @@ function SpotForm({
         <label className="block text-xs text-gray-600 mb-0.5">公式ページ URL（任意）</label>
         <p className="text-[11px] text-gray-500 mb-1">
           メニュー表・料金など案内文に載せきれない情報の誘導先。来館者がこのスポットの
-          ピンをタップした詳細カードに「公式ページ」リンクとして表示されます（http/https のみ）。
+          ピンをタップした詳細カードに「公式ページ」リンクとして表示されます（http:// か https:// で始まるもの）。
         </p>
         <input
           type="url"
@@ -993,11 +993,11 @@ function SpotForm({
 
       <div>
         <label className="block text-xs text-gray-600 mb-0.5">
-          ピンの施設名ラベル
+          ピンの名前の表示
         </label>
         <p className="text-[11px] text-gray-500 mb-1">
           マップ画像に施設名が既に印字されている地点は「非表示」にすると二重表示を防げます
-          （非表示でも名前は AI 回答とタップ詳細に残ります）。
+          （非表示でも、名前は AI の答えとピンをタップしたときの詳細に出ます）。
         </p>
         <select
           className="w-full border border-gray-300 rounded-md px-2 py-1 bg-white"
@@ -1018,7 +1018,7 @@ function SpotForm({
       </div>
 
       <div className="text-xs text-gray-600">
-        位置: {pending ? `(${pending.x.toFixed(3)}, ${pending.y.toFixed(3)})` : '未指定'}
+        位置: {pending ? '指定済み' : '未指定'}
       </div>
     </div>
   );
@@ -1152,7 +1152,7 @@ function NewSpotImageField({
   // クライアント事前検証（サーバー条件と同一）。NG はローカルエラー表示のみで親へ渡さない。
   function pick(f: File) {
     if (!SPOT_IMAGE_ALLOWED_MIME.includes(f.type)) {
-      setError(`対応形式は PNG / JPEG / WebP です（選択: ${f.type || '不明'}）`);
+      setError(`対応形式は PNG / JPEG / WebP です（選んだファイル: ${f.name}）`);
       return;
     }
     if (f.size > SPOT_IMAGE_MAX_BYTES) {
@@ -1231,7 +1231,7 @@ function AnchorForm({
       className="space-y-2 text-sm"
     >
       <div>
-        <label className="block text-xs text-gray-600 mb-0.5">ラベル *</label>
+        <label className="block text-xs text-gray-600 mb-0.5">名前 *</label>
         <input
           className="w-full border border-gray-300 rounded-md px-2 py-1"
           value={value.label}
@@ -1240,14 +1240,14 @@ function AnchorForm({
         />
       </div>
       <div className="text-xs text-gray-600">
-        位置: {pending ? `(${pending.x.toFixed(3)}, ${pending.y.toFixed(3)})` : '未指定'}
+        位置: {pending ? '指定済み' : '未指定'}
       </div>
       <button
         type="submit"
         disabled={disabled}
         className="w-full bg-green-700 hover:bg-green-800 text-white py-2 rounded-md disabled:opacity-50"
       >
-        {disabled ? '保存中…' : 'QRアンカーを保存'}
+        {disabled ? '保存中…' : 'QR アンカーを保存'}
       </button>
     </form>
   );

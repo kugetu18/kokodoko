@@ -57,7 +57,7 @@ const CLOSED_REASON_TEXT: Record<NonNullable<ChatControlView['closedReason']>, s
   missing: 'まだ一度もオンにしていません。',
   disabled: '管理画面でオフにしました。',
   expired: 'オンにしてからの期限が過ぎたため、自動的にオフになりました。',
-  invalid: '保存されている設定の値の形が正しくないため、オフとして扱っています。Firestore の文書を確認してください。',
+  invalid: '保存されている設定の形が正しくないため、オフとして扱っています。開発の担当者に連絡してください（確認する場所: Firestore の chatControl の文書）。',
 };
 
 /** 今の状態から、画面に出す文言を作る。 */

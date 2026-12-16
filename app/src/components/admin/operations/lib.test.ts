@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatDateTime,
+  noHitAreaHref,
   resolveAreaName,
   truncateUserMessage,
 } from '@/components/admin/operations/lib';
@@ -67,5 +68,28 @@ describe('resolveAreaName', () => {
 
   it('areaId が undefined のとき「不明」を返す', () => {
     expect(resolveAreaName(undefined, areaNameMap)).toBe('不明');
+  });
+});
+
+describe('noHitAreaHref', () => {
+  const names = new Map([['area_1', '動物園']]);
+
+  it('エリアの一覧にある areaId は、編集画面のスポットの節への URL', () => {
+    expect(noHitAreaHref('area_1', names)).toBe('/admin/areas/area_1#spots');
+  });
+
+  it('エリアの一覧に無い areaId は null', () => {
+    expect(noHitAreaHref('ghost', names)).toBeNull();
+  });
+
+  it('areaId が無い・空文字なら null', () => {
+    expect(noHitAreaHref(undefined, names)).toBeNull();
+    expect(noHitAreaHref('', names)).toBeNull();
+  });
+
+  it('リンクを付けない条件は、エリア名が「不明」になる条件と一致する', () => {
+    for (const id of ['area_1', 'ghost', undefined, '']) {
+      expect(noHitAreaHref(id, names) === null).toBe(resolveAreaName(id, names) === '不明');
+    }
   });
 });

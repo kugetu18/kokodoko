@@ -41,7 +41,7 @@ export default async function ChatControlPage() {
           </p>
         </div>
         <Link href="/admin" className="text-sm text-blue-600 hover:underline whitespace-nowrap">
-          ← 管理画面トップ
+          ← 管理トップへ戻る
         </Link>
       </div>
 

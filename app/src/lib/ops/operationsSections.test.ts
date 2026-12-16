@@ -207,14 +207,14 @@ describe('sectionMessages / sectionDataOr', () => {
     expect(sectionMessages({ state: 'ok', data: [] })).toEqual({ errorMessage: null, unavailableMessage: null });
     expect(sectionMessages({ state: 'unsupported' })).toEqual({
       errorMessage: null,
-      unavailableMessage: 'ログの照会は設定されていません（LOG_QUERY=none）。',
+      unavailableMessage: 'この環境では、チャットの記録を読む設定になっていません。',
     });
     expect(sectionMessages({ state: 'error' })).toEqual({
       errorMessage: 'データの取得に失敗しました。',
       unavailableMessage: null,
     });
     expect(CHAT_LOG_ERROR_MESSAGE).toBe('データの取得に失敗しました。');
-    expect(CHAT_LOG_UNAVAILABLE_MESSAGE).toBe('ログの照会は設定されていません（LOG_QUERY=none）。');
+    expect(CHAT_LOG_UNAVAILABLE_MESSAGE).toBe('この環境では、チャットの記録を読む設定になっていません。');
   });
 
   it('ok ならその data、それ以外は fallback', () => {

@@ -12,6 +12,9 @@ export const RESOURCE_TYPE = 'cloud_run_revision';
 
 const ANSWER_GENERATED = 'jsonPayload.event="chat.answer_generated"';
 
+// 「場所が出なかった質問」を選ぶ項目。通常のピンの id 一覧で、ピンが 1 本も無い回答では保存されない。
+export const NO_PIN_FIELD = 'jsonPayload.checkedSpotIds';
+
 // REST API レスポンスの最小形。jsonPayload 内のフィールドは parseEntry 側で型ガードする。
 export interface RawLogEntry {
   insertId?: string;
@@ -43,15 +46,18 @@ export function buildRecentFilter(serviceName: string): string {
 }
 
 /**
- * 該当なし応答。条件は `checkedSpotIds=[]` かつ `fallbackSpotIdUsed=null`。
- * Cloud Logging のフィルタでは空配列を `=""` で表現できる。
+ * 場所が出なかった質問（通常のピンが 1 本も立たなかった回答）。
+ * chat.answer_generated は checkedSpotIds を必ず配列で書くが、Cloud Logging は空の配列を
+ * 項目ごと落として保存するため、「空」は `NOT jsonPayload.checkedSpotIds:*` で選ぶ（`=""` は何にも一致しない）。
+ * 該当なしのときのピン（fallbackSpotIdUsed）の有無は条件に入れない。案内文とピンの両方を設定した
+ * エリアでは、AI は該当なしのときにそのピンを返すので、条件に入れるとその回答が一覧から外れる。
+ * なお null も「項目がある」と扱われるので、`NOT jsonPayload.fallbackSpotIdUsed:*` は常に 0 件になる。
  */
 export function buildNoHitFilter(serviceName: string, since: Date): string {
   return [
     buildBaseFilter(serviceName),
     ANSWER_GENERATED,
-    'jsonPayload.checkedSpotIds=""',
-    'NOT jsonPayload.fallbackSpotIdUsed:*',
+    `NOT ${NO_PIN_FIELD}:*`,
     sinceClause(since),
   ].join(' AND ');
 }
@@ -80,6 +86,8 @@ export function parseEntry(entry: RawLogEntry): ChatLogEntry {
   const userMessage = typeof data.userMessage === 'string' ? data.userMessage : undefined;
   const estimatedCostJpy =
     typeof data.estimatedCostJpy === 'number' ? data.estimatedCostJpy : undefined;
+  // checkedSpotIds は、空の配列だと Cloud Logging に保存されず、キーごと無くなる。
+  // エラーの記録にも使う関数なので、無いときに [] を補わず「無い」のまま返す。
   const checkedSpotIds = Array.isArray(data.checkedSpotIds)
     ? data.checkedSpotIds.filter((v): v is string => typeof v === 'string')
     : undefined;

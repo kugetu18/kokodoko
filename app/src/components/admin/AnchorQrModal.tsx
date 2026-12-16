@@ -1,7 +1,7 @@
 'use client';
 
 /**
- * QRアンカーの QR コードを表示・コピー・ダウンロードするモーダル。
+ * QR アンカーの QR コードを表示・コピー・ダウンロードするモーダル。
  *
  * 用途: デモや配布のために、登録済みアンカーの URL（/g/{anchorId}）を
  *       QR コードとして直接スマートフォンで読み取ってもらう、もしくは
@@ -89,7 +89,7 @@ export default function AnchorQrModal({ open, onClose, anchorId, anchorLabel, ur
   // Canvas → Blob 変換（toBlob は callback ベースなので Promise 化）
   async function canvasToBlob(): Promise<Blob> {
     const canvas = canvasRef.current;
-    if (!canvas) throw new Error('Canvas が初期化されていません');
+    if (!canvas) throw new Error('QR コードの準備ができていません。閉じて開き直してください。');
     return await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((blob) => {
         if (blob) resolve(blob);
@@ -186,7 +186,7 @@ export default function AnchorQrModal({ open, onClose, anchorId, anchorLabel, ur
             type="button"
             onClick={handleCopyImage}
             disabled={!copySupported}
-            title={copySupported ? '' : 'お使いのブラウザは画像コピーに非対応です（HTTPS必須）'}
+            title={copySupported ? '' : 'このブラウザでは画像をコピーできません（https の画面でだけ使えます）'}
             className="px-3 py-1.5 text-sm rounded border border-gray-300 hover:bg-gray-100 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             画像をコピー

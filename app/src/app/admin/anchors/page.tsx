@@ -31,7 +31,7 @@ export default async function AnchorsPage() {
     <main className="mx-auto max-w-4xl p-8">
       <div className="mb-4">
         <Link href="/admin" className="text-sm text-blue-600 hover:underline">
-          ← 管理画面トップ
+          ← 管理トップへ戻る
         </Link>
       </div>
       <h1 className="text-xl font-bold mb-1">QR の一覧</h1>
@@ -40,7 +40,7 @@ export default async function AnchorsPage() {
       </p>
 
       <section>
-        <h2 className="font-semibold mb-2">来館者画面（QR ランディング）</h2>
+        <h2 className="font-semibold mb-2">来館者画面</h2>
         {anchors.length === 0 ? (
           <p className="text-sm text-gray-500">
             まだ QR アンカーが登録されていません。管理画面でエリア・マップ・QR アンカーを作成すると、ここから入口が表示されます。

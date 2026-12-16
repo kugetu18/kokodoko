@@ -1,15 +1,15 @@
 /**
  * 運用モニタリング画面（/admin/operations）。
  *
- * チャットのログを見てラベルを補強する運用（該当なし応答やエラーの確認 → スポット編集・
- * カタログ追加）を管理画面内で完結させるため、次の 4 ウィジェットを並べる。
+ * チャットのログを見てラベルを補強する運用（場所が出なかった質問やエラーの確認 → スポット編集・
+ * 定番のラベルへの追加）を管理画面内で完結させるため、次の 4 ウィジェットを並べる。
  * Cloud Monitoring Dashboard 構築の代替。
  *
- *   - 自由ラベル昇格候補      （Firestore 集計）
- *   - 直近 10 件のチャット     （ログ照会の境界 lib/ops）
- *   - 直近の該当なし応答       （ログ照会の境界 lib/ops）
- *   - アウトプットエラー       （ログ照会の境界 lib/ops）
- *   + サマリ（平均コスト・過去 24h リクエスト数）と、費用の見積もりの前提（モデル・単価・為替）
+ *   - よく使われている自由ラベル （Firestore 集計）
+ *   - 最近の質問（10 件）        （ログ照会の境界 lib/ops）
+ *   - 場所が出なかった質問       （ログ照会の境界 lib/ops）
+ *   - エラーになった質問         （ログ照会の境界 lib/ops）
+ *   + まとめ（費用の目安の平均・過去 24 時間に答えた質問の数）と、費用の目安の計算条件（モデル・単価・為替）
  *
  * 各データソースは個別に失敗を握り、片方が失敗してもページ全体は表示する。
  * ラベル候補・エリア名は safeFetch ラッパ、ログ由来の 4 区画は loadChatLogSections で実現する。
@@ -52,7 +52,7 @@ const FETCHED_AT_FORMATTER = new Intl.DateTimeFormat('ja-JP', {
   timeZone: 'Asia/Tokyo',
 });
 
-// 費用の見積もりの前提の値の色。設定済みは通常、未設定は灰色、不正は赤。
+// 費用の目安の計算条件の値の色。設定済みは通常、未設定は灰色、不正は赤。
 const COST_TONE_CLASS: Record<CostAssumptionTone, string> = {
   normal: '',
   muted: 'text-gray-500',
@@ -121,7 +121,7 @@ export default async function OperationsPage() {
   ]);
 
   const summary = sectionDataOr(chatLogs.summary, null);
-  // 費用の見積もりの前提は、今のサーバーの設定から読む（表示の判定は lib/ops/costAssumptions）。
+  // 費用の目安の計算条件は、今のサーバーの設定から読む（表示の判定は lib/ops/costAssumptions）。
   const costAssumptions = describeCostAssumptions(env);
 
   return (
@@ -154,7 +154,10 @@ export default async function OperationsPage() {
             {...sectionMessages(chatLogs.summary)}
           />
           <section className="border border-gray-200 rounded-md p-4">
-            <h2 className="font-semibold mb-3">費用の見積もりの前提</h2>
+            <h2 className="font-semibold mb-1">費用の目安の計算条件</h2>
+            <p className="text-xs text-gray-500 mb-3">
+              トークンは、AI が文章の量を数える単位です。
+            </p>
             <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
               {costAssumptions.rows.map((row) => (
                 <div key={row.label} className="contents">
@@ -177,6 +180,12 @@ export default async function OperationsPage() {
       </div>
 
       <div className="space-y-4">
+        {/* エリア名だけ読めなかったとき、3 つの一覧が全行「不明」になりリンクも消えるため、手前に 1 か所だけ知らせる。 */}
+        {areaNameMap.error && (
+          <p className="text-sm text-red-600">
+            エリア名を読めませんでした。一覧のエリアは「不明」と出て、「スポットを見直す」のリンクも出ません。画面を読み込み直してください。
+          </p>
+        )}
         <RecentChatsWidget
           entries={sectionDataOr(chatLogs.recentChats, [])}
           areaNameMap={areaNameMap.data}

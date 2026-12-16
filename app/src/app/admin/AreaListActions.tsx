@@ -8,7 +8,7 @@ export default function AreaListActions({ areaId }: { areaId: string }) {
   const [busy, setBusy] = useState(false);
 
   async function handleDelete() {
-    if (!confirm('このエリアと配下のスポット・アンカーをまとめて削除します。よろしいですか？')) {
+    if (!confirm('このエリアと配下のスポット・QR アンカーをまとめて削除します。よろしいですか？')) {
       return;
     }
     setBusy(true);
