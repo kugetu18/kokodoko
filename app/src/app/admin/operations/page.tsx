@@ -7,7 +7,8 @@
  *
  *   - よく使われている自由ラベル （Firestore 集計）
  *   - 最近の質問（10 件）        （ログ照会の境界 lib/ops）
- *   - 場所が出なかった質問       （ログ照会の境界 lib/ops）
+ *   - 場所が出なかった質問       （ログ照会の境界 lib/ops。過去 7 日・最大 2,000 件を読み、
+ *                                  似た書き方の質問をエリアごとにまとめて、多い順に出す）
  *   - エラーになった質問         （ログ照会の境界 lib/ops）
  *   + まとめ（費用の目安の平均・過去 24 時間に答えた質問の数）と、費用の目安の計算条件（モデル・単価・為替）
  *
@@ -192,7 +193,7 @@ export default async function OperationsPage() {
           {...sectionMessages(chatLogs.recentChats)}
         />
         <NoHitChatsWidget
-          entries={sectionDataOr(chatLogs.noHitChats, [])}
+          noHitChats={sectionDataOr(chatLogs.noHitChats, { entries: [], truncated: false })}
           areaNameMap={areaNameMap.data}
           {...sectionMessages(chatLogs.noHitChats)}
         />

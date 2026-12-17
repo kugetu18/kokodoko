@@ -12,7 +12,7 @@
  */
 import { logger } from '@/lib/logger';
 import { ChatLogQueryError } from './types';
-import type { ChatCount, ChatErrorLogEntry, ChatLogEntry, ChatLogQuery, ChatLogQueryResult } from './types';
+import type { ChatCount, ChatErrorLogEntry, ChatLogEntry, ChatLogQuery, ChatLogQueryResult, NoHitChats } from './types';
 
 export type SectionState<T> = { state: 'ok'; data: T } | { state: 'unsupported' } | { state: 'error' };
 
@@ -25,14 +25,16 @@ export interface ChatLogSummary {
 
 export interface ChatLogSections {
   recentChats: SectionState<ChatLogEntry[]>;
-  noHitChats: SectionState<ChatLogEntry[]>;
+  noHitChats: SectionState<NoHitChats>;
   errorChats: SectionState<ChatErrorLogEntry[]>;
   /** 平均コスト＋24h 件数。どちらかが error なら error、どちらかが unsupported なら unsupported。 */
   summary: SectionState<ChatLogSummary>;
 }
 
-/** 各一覧の件数。 */
+/** 各一覧の件数（最近の質問・エラー）。 */
 export const SECTION_LIMIT = 10;
+/** 場所が出なかった質問の最大件数。多い日は件数を数える用途なので、他の一覧より多く読む。 */
+export const NO_HIT_LIMIT = 2000;
 /** 該当なし応答・エラーの取得範囲。古すぎるイベントは運用判断のノイズになるため固定でクリップする。 */
 export const LIST_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 /** サマリの件数の取得範囲。 */
@@ -104,7 +106,7 @@ export async function loadChatLogSections(
 
   const [recentChats, noHitChats, errorChats, requestCount] = await Promise.all([
     load('recentChats', () => query.recentChats({ limit: SECTION_LIMIT })),
-    load('noHitChats', () => query.noHitChats({ limit: SECTION_LIMIT, since: listSince })),
+    load('noHitChats', () => query.noHitChats({ limit: NO_HIT_LIMIT, since: listSince })),
     load('errorChats', () => query.errorChats({ limit: SECTION_LIMIT, since: listSince })),
     load('requestCount24h', () => query.countChats({ since: countSince })),
   ]);

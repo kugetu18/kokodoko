@@ -29,12 +29,17 @@ export function formatDateTime(date: Date): string {
 }
 
 // 来館者の質問文には個人情報が含まれ得るため、一覧には先頭 60 文字までしか出さない。
+// 数え方はコードポイント単位。UTF-16 の単位で切ると、絵文字などのサロゲートペアの途中で切れて、
+// 壊れた文字が画面や title に出るため。結合した絵文字（肌色・ZWJ つなぎ）の途中で切れることまでは防がない。
 const USER_MESSAGE_MAX = 60;
 
 export function truncateUserMessage(text: string | undefined): string {
   if (!text) return '';
-  return text.length > USER_MESSAGE_MAX
-    ? `${text.slice(0, USER_MESSAGE_MAX)}…`
+  // UTF-16 の長さが上限以下なら、コードポイント数も上限以下なので、配列に分けずにそのまま返す。
+  if (text.length <= USER_MESSAGE_MAX) return text;
+  const chars = Array.from(text);
+  return chars.length > USER_MESSAGE_MAX
+    ? `${chars.slice(0, USER_MESSAGE_MAX).join('')}…`
     : text;
 }
 
@@ -61,4 +66,122 @@ export function noHitAreaHref(
 ): string | null {
   if (!areaId || !areaNameMap.has(areaId)) return null;
   return areaSpotsPath(areaId);
+}
+
+/** 「場所が出なかった質問」で、まとまりごとに開いて見せる元の質問の最大件数。 */
+export const NO_HIT_ENTRY_LIMIT = 20;
+
+/** 質問文が無い（または空の）ときに、画面に出す文字。 */
+export const NO_HIT_NO_MESSAGE_LABEL = '（質問文なし）';
+
+// 3 桁ごとにカンマを入れる。toLocaleString は実行環境の ICU で結果が変わりうるので使わない。
+function withThousandsSeparator(n: number): string {
+  return String(Math.trunc(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/** 回数の文（例「12 回」）。人数ではなく回数なので、必ず「回」で終える。 */
+export function formatNoHitCount(count: number): string {
+  return `${withThousandsSeparator(count)} 回`;
+}
+
+/** 質問文を画面に出す形にする。無い・空なら「（質問文なし）」。有ればカギ括弧で囲み、60 文字で切る。 */
+export function formatNoHitQuestion(userMessage: string | undefined | null): string {
+  if (!userMessage) return NO_HIT_NO_MESSAGE_LABEL;
+  return `「${truncateUserMessage(userMessage)}」`;
+}
+
+/**
+ * まとまりの印（回数つき）。0 回の印は出さない（負の値・数でない値も 0 回と同じ扱い）。
+ * 色だけに頼らず、文字で意味を伝える。
+ */
+export function formatNoHitGroupMarks(counts: {
+  fallbackPinCount: number;
+}): string[] {
+  const marks: string[] = [];
+  if (counts.fallbackPinCount >= 1) {
+    marks.push(`案内所などのピン ${formatNoHitCount(counts.fallbackPinCount)}`);
+  }
+  return marks;
+}
+
+/**
+ * 元の質問 1 件の印（回数なし）。
+ * 案内所などのピン: fallbackSpotIdUsed が空でない文字列のとき（まとまりの数え方と同じ条件）。
+ */
+export function formatNoHitEntryMarks(entry: {
+  fallbackSpotIdUsed?: string | null;
+}): string[] {
+  const marks: string[] = [];
+  if (typeof entry.fallbackSpotIdUsed === 'string' && entry.fallbackSpotIdUsed !== '') {
+    marks.push('案内所などのピン');
+  }
+  return marks;
+}
+
+/** 「元の質問を見る（n 件）」の見出し。 */
+export function formatNoHitEntriesSummary(total: number): string {
+  return `元の質問を見る（${withThousandsSeparator(total)} 件）`;
+}
+
+/** 元の質問を上限で切ったときの残りの文（例「ほか 3 件」）。残りが無ければ null。 */
+export function formatNoHitEntriesRest(total: number, shown: number): string | null {
+  const rest = total - shown;
+  return rest >= 1 ? `ほか ${withThousandsSeparator(rest)} 件` : null;
+}
+
+/** 上位のまとまりに入らなかった分の文（例「ほかに 3 個のまとまり（8 回）」）。残りが無ければ null。 */
+export function formatNoHitRest(restGroupCount: number, restCount: number): string | null {
+  if (restGroupCount < 1) return null;
+  return `ほかに ${withThousandsSeparator(restGroupCount)} 個のまとまり（${formatNoHitCount(restCount)}）`;
+}
+
+/**
+ * 読んだ件数が上限に達して、続きがあるときの注意の文。
+ * 数は実際に読んだ件数を使う（取得の上限の定数とずれても、画面の数字は事実のまま）。
+ * 続きが無ければ null。原因は断定しない（続きがあったことしか分からないため）。
+ */
+export function formatNoHitTruncatedNotice(truncated: boolean, readCount: number): string | null {
+  if (!truncated) return null;
+  return `新しい ${withThousandsSeparator(readCount)} 件だけを数えました。回数は実際より少なく出ていることがあります。`;
+}
+
+/** 1 件も読めないまま続きがある（読み切れなかった）ときの文。「質問はありません」と言い切らない。 */
+export const NO_HIT_UNREAD_MESSAGE =
+  '記録を最後まで読めなかったため、場所が出なかった質問があるかどうか分かりません。時間をおいて、画面を読み込み直してください。';
+
+/** 0 件で、読み切れている（続きが無い）ときの文。 */
+export const NO_HIT_EMPTY_MESSAGE = '過去 7 日に、場所が出なかった質問はありません。';
+
+export type NoHitView =
+  | { kind: 'error'; message: string }
+  | { kind: 'unavailable'; message: string }
+  | { kind: 'empty'; message: string }
+  | { kind: 'unread'; message: string }
+  | { kind: 'list' };
+
+/**
+ * ウィジェットの本体に何を出すかを決める。優先順は、障害 → 未設定 → 読み切れず 0 件 → 0 件 → 一覧。
+ * 障害の文があれば未設定の文より先に出す。0 件でも続きがある（truncated）なら「ありません」とは言わない。
+ */
+export function decideNoHitView(input: {
+  errorMessage?: string | null;
+  unavailableMessage?: string | null;
+  entryCount: number;
+  truncated: boolean;
+}): NoHitView {
+  if (input.errorMessage) return { kind: 'error', message: input.errorMessage };
+  if (input.unavailableMessage) return { kind: 'unavailable', message: input.unavailableMessage };
+  if (input.entryCount === 0) {
+    return input.truncated
+      ? { kind: 'unread', message: NO_HIT_UNREAD_MESSAGE }
+      : { kind: 'empty', message: NO_HIT_EMPTY_MESSAGE };
+  }
+  return { kind: 'list' };
+}
+
+/**
+ * 「元の質問を見る」の、読み上げだけに足す文。どのまとまりの一覧か分かるよう、代表の文（60 文字で切ったもの）を入れる。
+ */
+export function formatNoHitEntriesSummaryHidden(representative: string | null | undefined): string {
+  return `：${formatNoHitQuestion(representative)}のまとまり`;
 }

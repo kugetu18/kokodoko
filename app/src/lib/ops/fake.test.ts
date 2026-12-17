@@ -13,7 +13,10 @@ describe('createFakeChatLogQuery', () => {
   it('既定は全操作が 0 件（supported: true）', async () => {
     const q = createFakeChatLogQuery();
     expect(await q.recentChats({ limit: 10 })).toEqual({ supported: true, value: [] });
-    expect(await q.noHitChats({ limit: 10, since: SINCE })).toEqual({ supported: true, value: [] });
+    expect(await q.noHitChats({ limit: 10, since: SINCE })).toEqual({
+      supported: true,
+      value: { entries: [], truncated: false },
+    });
     expect(await q.errorChats({ limit: 10, since: SINCE })).toEqual({ supported: true, value: [] });
     expect(await q.countChats({ since: SINCE })).toEqual({ supported: true, value: { count: 0, truncated: false } });
   });
@@ -25,6 +28,24 @@ describe('createFakeChatLogQuery', () => {
     if (first.supported) first.value.pop();
     expect(await q.recentChats({ limit: 10 })).toEqual({ supported: true, value: [entry('a'), entry('b'), entry('c')] });
     expect(await q.countChats({ since: SINCE })).toEqual({ supported: true, value: { count: 5, truncated: true } });
+  });
+
+  it('noHitChats は { entries, truncated } を返し、truncated は limit を超える件数があるとき true（noHitTruncated で上書きできる）', async () => {
+    const q = createFakeChatLogQuery({ noHitChats: [entry('a'), entry('b'), entry('c')] });
+    expect(await q.noHitChats({ limit: 2, since: SINCE })).toEqual({
+      supported: true,
+      value: { entries: [entry('a'), entry('b')], truncated: true },
+    });
+    expect(await q.noHitChats({ limit: 3, since: SINCE })).toEqual({
+      supported: true,
+      value: { entries: [entry('a'), entry('b'), entry('c')], truncated: false },
+    });
+
+    const forced = createFakeChatLogQuery({ noHitChats: [entry('a')], noHitTruncated: true });
+    expect(await forced.noHitChats({ limit: 10, since: SINCE })).toEqual({
+      supported: true,
+      value: { entries: [entry('a')], truncated: true },
+    });
   });
 
   it('unsupported に挙げた操作だけ { supported: false }', async () => {
@@ -45,7 +66,10 @@ describe('createFakeChatLogQuery', () => {
     await expect(q.errorChats({ limit: 1, since: SINCE })).rejects.toBeInstanceOf(ChatLogQueryError);
     expect(await q.errorChats({ limit: 1, since: SINCE })).toEqual({ supported: false });
     // 他の操作には影響しない
-    expect(await q.noHitChats({ limit: 1, since: SINCE })).toEqual({ supported: true, value: [] });
+    expect(await q.noHitChats({ limit: 1, since: SINCE })).toEqual({
+      supported: true,
+      value: { entries: [], truncated: false },
+    });
   });
 
   it('受けた引数を呼ばれた順に記録する（失敗した呼び出しも含む）', async () => {

@@ -13,6 +13,7 @@ import {
   buildStage1QuestionText,
   buildStage2Instruction,
   buildStage2UserText,
+  DEFAULT_FALLBACK_MESSAGE,
   toHydratedSpot,
 } from '@/lib/chat/prompts';
 import type { AnchorContext } from '@/lib/chat/types';
@@ -743,6 +744,46 @@ describe('POST /api/chat: Stage1 → Stage2', () => {
     expect((await res.json()).citations).toEqual([{ title: 'ナレッジ k3' }]);
   });
 
+  it('資料ありなら、応答の citations の件数をログの citationCount に入れる', async () => {
+    setup({
+      index: [
+        { docId: 'k1', areaId: 'a1', sourceKey: K1.gcsPath, score: 0.9 },
+        { docId: 'k3', areaId: '_global', sourceKey: K3.gcsPath, score: 0.8 },
+      ],
+    });
+    const res = await post({ message: '質問', areaId: 'a1' });
+    expect(res.status).toBe(200);
+    expect((await res.json()).citations).toHaveLength(2);
+    expect(logOf('chat.answer_generated').citationCount).toBe(2);
+  });
+
+  it('資料なしなら、ログの citationCount は項目ごと消えず 0 になる', async () => {
+    setup();
+    const res = await post({ message: '質問', areaId: 'a1' });
+    expect(res.status).toBe(200);
+    expect((await res.json()).citations).toEqual([]);
+    const log = logOf('chat.answer_generated');
+    expect(Object.keys(log)).toContain('citationCount');
+    expect(log.citationCount).toBe(0);
+  });
+
+  it('題が空で応答の citations に入らない資料は、citationCount に数えない', async () => {
+    const data = defaultData();
+    data.knowledgeDocs = [{ ...K1, title: '' }, K3];
+    setup({
+      data,
+      blobs: { [K1.gcsPath]: text('本文1\n'), [K3.gcsPath]: defaultBlobs()[K3.gcsPath] },
+      index: [
+        { docId: 'k1', areaId: 'a1', sourceKey: K1.gcsPath, score: 0.9 },
+        { docId: 'k3', areaId: '_global', sourceKey: K3.gcsPath, score: 0.8 },
+      ],
+    });
+    const res = await post({ message: '質問', areaId: 'a1' });
+    expect(res.status).toBe(200);
+    expect((await res.json()).citations).toEqual([{ title: 'ナレッジ k3' }]);
+    expect(logOf('chat.answer_generated').citationCount).toBe(1);
+  });
+
   it('Stage2 の text が空なら 500（parse 失敗の warn と chat.failed を残す）', async () => {
     setup({ respond: [stage1(['s1']), jsonResult({ text: '', spots: [] })] });
     const res = await post({ message: '質問', areaId: 'a1' });
@@ -848,6 +889,137 @@ describe('POST /api/chat: Stage1 → Stage2', () => {
   });
 });
 
+describe('POST /api/chat: 答えられないときのスポットを答えの場所として案内したとき', () => {
+  // 答えられないときにピンを立てるスポットが、コインロッカーなど別の機能も持つエリア
+  const FALLBACK_MESSAGE = '案内窓口でお尋ねください。';
+  const GATE_SPOTS = [
+    spot('t1', 'a1', { name: '1F トイレ', labels: ['トイレ'] }),
+    spot('fb', 'a1', { name: '正門の案内棟', labels: ['案内所', 'コインロッカー', 'トイレ'] }),
+    spot('t2', 'a1', { name: '2F トイレ', labels: ['トイレ'] }),
+  ];
+
+  // エリアの設定（文言・スポット）を差し替えて、上のスポットで動かす
+  function setupGate(areaExtra: Partial<Area>, respond: FakeLlmOptions['respond']) {
+    return setup({
+      data: { ...defaultData(), areas: [area('a1', areaExtra)], spots: GATE_SPOTS },
+      respond,
+    });
+  }
+
+  // 応答の本文と chat.answer_generated のピンの項目をまとめて取り出す
+  async function postAndRead(message: string) {
+    const json = await (await post({ message, areaId: 'a1' })).json();
+    const log = logOf('chat.answer_generated');
+    return { json, checkedSpotIds: log.checkedSpotIds, fallbackSpotIdUsed: log.fallbackSpotIdUsed };
+  }
+
+  const BOTH = { fallbackSpotId: 'fb', fallbackMessage: FALLBACK_MESSAGE };
+
+  it('Stage1 が選び、場所として答えたら通常のピンにする（コインロッカーの例）', async () => {
+    setupGate(BOTH, [
+      stage1(['fb']),
+      stage2('コインロッカーは正門の案内棟にあります。', [{ id: 'fb', name: '正門の案内棟' }]),
+    ]);
+    const r = await postAndRead('コインロッカーはどこ？');
+    expect(r.json).toEqual({
+      success: true,
+      text: 'コインロッカーは正門の案内棟にあります。',
+      citations: [],
+      spotIds: ['fb'],
+    });
+    expect(r.checkedSpotIds).toEqual(['fb']);
+    expect(r.fallbackSpotIdUsed).toBeNull();
+  });
+
+  it('Stage1 が選ばず設定文言で答えたら該当なしのピンのまま（ATM・Wi-Fi の例）', async () => {
+    setupGate(BOTH, [stage1([]), stage2(FALLBACK_MESSAGE, [{ id: 'fb', name: '案内窓口' }])]);
+    const r = await postAndRead('ATMはどこですか？');
+    expect(r.json).toMatchObject({ spotIds: [], fallbackSpotId: 'fb' });
+    expect(r.checkedSpotIds).toEqual([]);
+    expect(r.fallbackSpotIdUsed).toBe('fb');
+  });
+
+  it('Stage1 が選んでも、設定文言（前後の付け足しあり）で答えたら該当なしのピン', async () => {
+    setupGate(BOTH, [
+      stage1(['fb']),
+      stage2(`申し訳ございません。${FALLBACK_MESSAGE}`, [{ id: 'fb', name: '案内窓口' }]),
+    ]);
+    const r = await postAndRead('Wi-Fiはありますか？');
+    expect(r.json).toMatchObject({ spotIds: [], fallbackSpotId: 'fb' });
+    expect(r.checkedSpotIds).toEqual([]);
+    expect(r.fallbackSpotIdUsed).toBe('fb');
+  });
+
+  it('通常のピンと並ぶときは Stage2 の順のまま spotIds に入れ、①②③と揃える', async () => {
+    setupGate(BOTH, [
+      stage1(['t2', 'fb', 't1']),
+      stage2('①1F トイレ、②正門の案内棟、③2F トイレにあります。', [
+        { id: 't1', name: '1F トイレ' },
+        { id: 'fb', name: '正門の案内棟' },
+        { id: 't2', name: '2F トイレ' },
+      ]),
+    ]);
+    const r = await postAndRead('トイレはどこ？');
+    expect(r.json.spotIds).toEqual(['t1', 'fb', 't2']);
+    expect('fallbackSpotId' in r.json).toBe(false);
+    expect(r.checkedSpotIds).toEqual(['t1', 'fb', 't2']);
+    expect(r.fallbackSpotIdUsed).toBeNull();
+  });
+
+  it('設定文言が無い（スポットだけの設定）ときは既定の文言で該当なしを判定する', async () => {
+    setupGate({ fallbackSpotId: 'fb' }, [
+      stage1(['fb']),
+      stage2(DEFAULT_FALLBACK_MESSAGE, [{ id: 'fb', name: '案内窓口' }]),
+    ]);
+    const noMatch = await postAndRead('ATMはどこですか？');
+    expect(noMatch.json).toMatchObject({ spotIds: [], fallbackSpotId: 'fb' });
+    expect(noMatch.fallbackSpotIdUsed).toBe('fb');
+
+    logs = [];
+    setupGate({ fallbackSpotId: 'fb' }, [
+      stage1(['fb']),
+      stage2('正門の案内棟にあります。', [{ id: 'fb', name: '正門の案内棟' }]),
+    ]);
+    const answered = await postAndRead('コインロッカーはどこ？');
+    expect(answered.json.spotIds).toEqual(['fb']);
+    expect(answered.fallbackSpotIdUsed).toBeNull();
+  });
+
+  it('文言だけの設定（スポットなし）では、何も分けずに通常のピン', async () => {
+    setupGate({ fallbackMessage: FALLBACK_MESSAGE }, [
+      stage1([]),
+      stage2(FALLBACK_MESSAGE, [{ id: 'fb', name: '案内窓口' }]),
+    ]);
+    const r = await postAndRead('ATMはどこですか？');
+    expect(r.json.spotIds).toEqual(['fb']);
+    expect('fallbackSpotId' in r.json).toBe(false);
+    expect(r.fallbackSpotIdUsed).toBeNull();
+  });
+
+  it('文言もスポットも設定なしなら、何も分けずに通常のピン', async () => {
+    setupGate({}, [
+      stage1(['fb']),
+      stage2('正門の案内棟にあります。', [{ id: 'fb', name: '正門の案内棟' }]),
+    ]);
+    const r = await postAndRead('コインロッカーはどこ？');
+    expect(r.json.spotIds).toEqual(['fb']);
+    expect('fallbackSpotId' in r.json).toBe(false);
+    expect(r.checkedSpotIds).toEqual(['fb']);
+    expect(r.fallbackSpotIdUsed).toBeNull();
+  });
+
+  it('Stage1 の出力が壊れて絞り込みを通らないときは、場所の文でも該当なしのピン', async () => {
+    setupGate(BOTH, [
+      'not json',
+      stage2('正門の案内棟にあります。', [{ id: 'fb', name: '正門の案内棟' }]),
+    ]);
+    const r = await postAndRead('コインロッカーはどこ？');
+    expect(r.json).toMatchObject({ spotIds: [], fallbackSpotId: 'fb' });
+    expect(r.checkedSpotIds).toEqual([]);
+    expect(r.fallbackSpotIdUsed).toBe('fb');
+  });
+});
+
 describe('POST /api/chat: chat.answer_generated', () => {
   it('キー名と usage の要約・estimatedCostJpy（stubEnv した単価）を固定する', async () => {
     setup({ respond: [stage1(['s1']), stage2('回答です', [{ id: 's1', name: 'トイレ' }])] });
@@ -866,6 +1038,7 @@ describe('POST /api/chat: chat.answer_generated', () => {
         'checkedSpotIds',
         'fallbackSpotIdUsed',
         'textPreview',
+        'citationCount',
         'stage1Usage',
         'stage2Usage',
         'estimatedCostJpy',

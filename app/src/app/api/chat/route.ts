@@ -3,6 +3,7 @@
  *
  * 入力: { message, areaId, anchor? }（anchor は { id }。label・position などクライアント由来の値は使わない）
  * 出力: { success, text, citations[], spotIds[], fallbackSpotId? }
+ *   fallbackSpotId は該当なしのときのピンだけ。同じスポットを答えの場所として案内したときは spotIds に入る。
  *
  *   [費用のかかる処理の前に弾く]（この順。断った質問の内容はログに書かない）
  *     本文の大きさ（Content-Length）が無い・大きすぎる → 411・413（回数に入れない。Cookie も発行しない）
@@ -393,8 +394,13 @@ async function handleChat(
     }
 
     // ---- ピン整合性フィルタ + fallbackSpotId 分離 ----
+    // fallbackSpotId のスポットでも、Stage1 が選び、回答が該当なしの文でなければ通常ピンとして残す。
     const checkedIds = filterValidSpotIds(aiSpots, validSpotIds, area.fallbackSpotId);
-    const split = splitFallbackFromSpotIds(checkedIds, area.fallbackSpotId);
+    const split = splitFallbackFromSpotIds(checkedIds, area.fallbackSpotId, {
+      stage1SpotIds: selectedSpotIds,
+      answerText,
+      fallbackMessage: area.fallbackMessage,
+    });
 
     // Stage2 がナレッジを実際に引用したか判定: ナレッジが渡され、かつ回答テキストにナレッジタイトル相当の語彙が出るか。
     // 厳密判定は難しいので「ナレッジが渡された && spots=[] でも本文が長い回答」を一次近似として記録する。
@@ -444,6 +450,9 @@ async function handleChat(
       // Cloud Logging は空の配列を保存しないので、運用画面の「場所が出なかった質問」の一覧は
       // checkedSpotIds の項目が無いことで選ぶ。この項目を消したり名前を変えたりすると、全件が該当なしに見える。
       textPreview: answerText.slice(0, 200),
+      // 応答に入れた資料（citations）の件数。配列のままだと、空のとき Cloud Logging が項目ごと落として
+      // 「資料が無かった」と「項目が無い」を区別できなくなるので、件数（0 を含む）を数で書く。
+      citationCount: citations.length,
       stage1Usage,
       stage2Usage,
       ...(estimatedCostJpy === null ? {} : { estimatedCostJpy }),

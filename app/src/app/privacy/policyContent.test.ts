@@ -87,6 +87,16 @@ describe('プライバシーポリシーの本文', () => {
     expect(text).toContain('番号は、ログに書き出していません');
   });
 
+  it('管理者が管理画面で見られる質問の範囲を、画面の実際の動きどおりに具体的に述べる', () => {
+    const text = section('questions').paragraphs.join('');
+    expect(text).toContain('最近の質問 10 件');
+    expect(text).toContain('過去 7 日の場所が出なかった質問');
+    expect(text).toContain('新しい 2,000 件までを数えます');
+    // 数える対象と、開いて見られる範囲を分けて書く
+    expect(text).toContain('上位 20 個について、それぞれ新しい 20 件まで');
+    expect(text).toContain('過去 7 日のエラーになった質問 10 件');
+  });
+
   it('サービス全体の 1 日の上限と、チャットの休止を述べる', () => {
     const text = section('rate-limit').paragraphs.join('');
     expect(text).toContain('1 日に受け付ける質問の数に上限があります（現在は 200 問');

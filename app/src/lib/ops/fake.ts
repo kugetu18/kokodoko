@@ -4,6 +4,7 @@
  *
  * 契約:
  *   - 結果は生成時の data で固定する。recentChats / noHitChats / errorChats は先頭から limit 件（複製）を返す。
+ *     noHitChats の truncated は data.noHitTruncated（既定は「limit を超える件数がある」）。
  *     since では絞り込まない（期間の検証は calls で受けた引数を見る）。countChats は data.count（既定 0 件）。
  *   - unsupported に挙げた操作は { supported: false } を返す（LOG_QUERY=none の再現）。
  *   - failNext(op) を呼ぶと、次の 1 回だけその操作を ChatLogQueryError で reject する。重ねて呼ぶと回数分たまる。
@@ -17,11 +18,14 @@ import type {
   ChatLogEntry,
   ChatLogQuery,
   ChatLogQueryOperation,
+  NoHitChats,
 } from './types';
 
 export interface FakeChatLogQueryData {
   recentChats?: ChatLogEntry[];
   noHitChats?: ChatLogEntry[];
+  /** noHitChats の truncated。省略すると、noHitChats の件数が limit を超えるときに true。 */
+  noHitTruncated?: boolean;
   errorChats?: ChatErrorLogEntry[];
   count?: ChatCount;
   /** { supported: false } を返す操作。 */
@@ -72,7 +76,12 @@ export function createFakeChatLogQuery(data: FakeChatLogQueryData = {}): FakeCha
 
     async noHitChats(opts) {
       if (enter({ op: 'noHitChats', opts: { ...opts } })) return { supported: false };
-      return { supported: true, value: take(data.noHitChats, opts.limit) };
+      const all = data.noHitChats ?? [];
+      const value: NoHitChats = {
+        entries: take(all, opts.limit),
+        truncated: data.noHitTruncated ?? all.length > Math.max(0, opts.limit),
+      };
+      return { supported: true, value };
     },
 
     async errorChats(opts) {

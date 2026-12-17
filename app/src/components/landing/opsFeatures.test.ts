@@ -42,6 +42,13 @@ describe('運営する人向けの節の文', () => {
     }
   });
 
+  // 場所が出なかった質問は、似た書き方をまとめて多い順に見られる（最近の一覧、とは書かない）
+  it('場所が出なかった質問のカードは、似た書き方をまとめて多い順に見られると書く', () => {
+    const noHit = OPS_FEATURES.find((f) => f.title.includes('場所が出なかった'));
+    expect(noHit?.body).toContain('似た書き方ごとにまとめ');
+    expect(noHit?.body).toContain('多い順');
+  });
+
   // 費用は単価と為替から計算した目安なので、カードにも注記にも「目安」を書き、請求額ではないと断る
   it('費用は目安と書き、請求額ではないと断る', () => {
     const cost = OPS_FEATURES.find((f) => f.title.includes('費用'));

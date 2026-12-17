@@ -4,6 +4,8 @@ import {
   createCloudLoggingChatLogQuery,
   createDefaultCloudLoggingChatLogQuery,
   LOGGING_ENDPOINT,
+  MAX_PAGES,
+  NO_HIT_PAGE_SIZE,
 } from './cloudLoggingChatLogQuery';
 import type { FetchLike } from './cloudLoggingChatLogQuery';
 import { ChatLogQueryError } from './types';
@@ -121,7 +123,7 @@ describe('createCloudLoggingChatLogQuery: 送る内容', () => {
 
     expect(bodyOf(calls[0])).toMatchObject({ filter: buildNoHitFilter('svc', SINCE), pageSize: 5 });
     expect(bodyOf(calls[1])).toMatchObject({ filter: buildErrorFilter('svc', SINCE), pageSize: 7 });
-    expect(noHit).toEqual({ supported: true, value: [] });
+    expect(noHit).toEqual({ supported: true, value: { entries: [], truncated: false } });
     expect(errors).toEqual({
       supported: true,
       value: [{ insertId: 'e', timestamp: new Date(0), severity: '', event: 'chat.failed', errorMessage: 'boom' }],
@@ -175,6 +177,159 @@ describe('createCloudLoggingChatLogQuery: countChats のページ巡回', () => 
   });
 });
 
+function rawEntries(prefix: string, count: number): Array<Record<string, unknown>> {
+  return Array.from({ length: count }, (_, i) => ({
+    insertId: `${prefix}${i}`,
+    timestamp: '2026-10-14T00:00:00.000Z',
+    jsonPayload: { event: 'chat.answer_generated', userMessage: `q${prefix}${i}` },
+  }));
+}
+
+describe('createCloudLoggingChatLogQuery: noHitChats のページ送り', () => {
+  it('1 ページで終わる（nextPageToken なし）なら 1 回だけ読み、truncated: false', async () => {
+    const { query, calls } = setup(() => json({ entries: rawEntries('a', 3) }));
+    const result = await query.noHitChats({ limit: 2000, since: SINCE });
+
+    expect(calls).toHaveLength(1);
+    expect(bodyOf(calls[0])).toEqual({
+      resourceNames: ['projects/proj-1'],
+      filter: buildNoHitFilter('svc', SINCE),
+      orderBy: 'timestamp desc',
+      pageSize: NO_HIT_PAGE_SIZE,
+    });
+    expect(result.supported && result.value.entries.map((e) => e.insertId)).toEqual(['a0', 'a1', 'a2']);
+    expect(result.supported && result.value.truncated).toBe(false);
+  });
+
+  it('複数ページを nextPageToken でたどって新しい順のまま結合する', async () => {
+    const pages = [
+      { entries: rawEntries('a', 1000), nextPageToken: 'p2' },
+      { entries: rawEntries('b', 400) },
+    ];
+    const { query, calls } = setup((_call, i) => json(pages[i]));
+    const result = await query.noHitChats({ limit: 2000, since: SINCE });
+
+    expect(calls).toHaveLength(2);
+    expect(bodyOf(calls[0])).not.toHaveProperty('pageToken');
+    expect(bodyOf(calls[1]).pageToken).toBe('p2');
+    expect(bodyOf(calls[1]).pageSize).toBe(NO_HIT_PAGE_SIZE);
+    expect(result.supported && result.value.entries).toHaveLength(1400);
+    expect(result.supported && result.value.entries[0].insertId).toBe('a0');
+    expect(result.supported && result.value.entries[1000].insertId).toBe('b0');
+    expect(result.supported && result.value.truncated).toBe(false);
+  });
+
+  it('limit が 1 ページより小さければ pageSize は limit', async () => {
+    const { query, calls } = setup(() => json({}));
+    await query.noHitChats({ limit: 10, since: SINCE });
+    expect(bodyOf(calls[0]).pageSize).toBe(10);
+  });
+
+  it('1 ページの件数が少なくても nextPageToken があれば続きを読む', async () => {
+    const pages = [
+      { entries: rawEntries('a', 3), nextPageToken: 'p2' },
+      { entries: rawEntries('b', 2), nextPageToken: 'p3' },
+      { entries: rawEntries('c', 1) },
+    ];
+    const { query, calls } = setup((_call, i) => json(pages[i]));
+    const result = await query.noHitChats({ limit: 2000, since: SINCE });
+
+    expect(calls).toHaveLength(3);
+    expect(result.supported && result.value.entries.map((e) => e.insertId)).toEqual([
+      'a0', 'a1', 'a2', 'b0', 'b1', 'c0',
+    ]);
+    expect(result.supported && result.value.truncated).toBe(false);
+  });
+
+  it('空のページに nextPageToken が付いていても続きを読む', async () => {
+    const pages = [
+      { nextPageToken: 'p2' },
+      { entries: [], nextPageToken: 'p3' },
+      { entries: rawEntries('c', 2) },
+    ];
+    const { query, calls } = setup((_call, i) => json(pages[i]));
+    const result = await query.noHitChats({ limit: 2000, since: SINCE });
+
+    expect(calls).toHaveLength(3);
+    expect(bodyOf(calls[2]).pageToken).toBe('p3');
+    expect(result.supported && result.value.entries.map((e) => e.insertId)).toEqual(['c0', 'c1']);
+    expect(result.supported && result.value.truncated).toBe(false);
+  });
+
+  it('ちょうど limit 件で続きなし（nextPageToken なし）なら truncated: false', async () => {
+    const pages = [
+      { entries: rawEntries('a', 1000), nextPageToken: 'p2' },
+      { entries: rawEntries('b', 1000) },
+    ];
+    const { query, calls } = setup((_call, i) => json(pages[i]));
+    const result = await query.noHitChats({ limit: 2000, since: SINCE });
+
+    expect(calls).toHaveLength(2);
+    expect(result.supported && result.value.entries).toHaveLength(2000);
+    expect(result.supported && result.value.truncated).toBe(false);
+  });
+
+  it('ちょうど limit 件で続きあり（nextPageToken あり）なら、それ以上は読まず truncated: true', async () => {
+    const pages = [
+      { entries: rawEntries('a', 1000), nextPageToken: 'p2' },
+      { entries: rawEntries('b', 1000), nextPageToken: 'p3' },
+      { entries: rawEntries('c', 1000) },
+    ];
+    const { query, calls } = setup((_call, i) => json(pages[i]));
+    const result = await query.noHitChats({ limit: 2000, since: SINCE });
+
+    expect(calls).toHaveLength(2);
+    expect(result.supported && result.value.entries).toHaveLength(2000);
+    expect(result.supported && result.value.truncated).toBe(true);
+  });
+
+  it('limit を超えて返ってきた分は切り捨て、truncated: true', async () => {
+    const pages = [
+      { entries: rawEntries('a', 1000), nextPageToken: 'p2' },
+      { entries: rawEntries('b', 1500) },
+    ];
+    const { query } = setup((_call, i) => json(pages[i]));
+    const result = await query.noHitChats({ limit: 2000, since: SINCE });
+
+    expect(result.supported && result.value.entries).toHaveLength(2000);
+    expect(result.supported && result.value.entries[1999].insertId).toBe('b999');
+    expect(result.supported && result.value.truncated).toBe(true);
+  });
+
+  it('limit 以下の 1 ページで、nextPageToken が無ければ切り捨ても truncated も起きない', async () => {
+    const { query } = setup(() => json({ entries: rawEntries('a', 5) }));
+    const result = await query.noHitChats({ limit: 5, since: SINCE });
+    expect(result.supported && result.value.entries).toHaveLength(5);
+    expect(result.supported && result.value.truncated).toBe(false);
+  });
+
+  it('空のページが続いてもページ数の上限（MAX_PAGES）で止まり、続きがあるので truncated: true', async () => {
+    const { query, calls } = setup((_call, i) => json({ nextPageToken: `p${i + 1}` }));
+    const result = await query.noHitChats({ limit: 2000, since: SINCE });
+
+    expect(calls).toHaveLength(MAX_PAGES);
+    expect(result).toEqual({ supported: true, value: { entries: [], truncated: true } });
+  });
+
+  it('ちょうど MAX_PAGES ページ目で nextPageToken が無ければ truncated: false', async () => {
+    const { query, calls } = setup((_call, i) =>
+      json(i < MAX_PAGES - 1 ? { nextPageToken: `p${i + 1}` } : { entries: rawEntries('z', 1) }),
+    );
+    const result = await query.noHitChats({ limit: 2000, since: SINCE });
+
+    expect(calls).toHaveLength(MAX_PAGES);
+    expect(result.supported && result.value.entries).toHaveLength(1);
+    expect(result.supported && result.value.truncated).toBe(false);
+  });
+
+  it('limit が 0 以下なら照会せずに空を返す', async () => {
+    const { query, calls } = setup(() => json({ entries: rawEntries('a', 1) }));
+    const result = await query.noHitChats({ limit: 0, since: SINCE });
+    expect(calls).toHaveLength(0);
+    expect(result).toEqual({ supported: true, value: { entries: [], truncated: false } });
+  });
+});
+
 describe('createCloudLoggingChatLogQuery: 失敗', () => {
   it('非 2xx は ChatLogQueryError。message に応答本文を含めず、本文（500 文字まで）は cause と warn ログにだけ出す', async () => {
     const longBody = SECRET_BODY + 'x'.repeat(1000);
@@ -210,6 +365,18 @@ describe('createCloudLoggingChatLogQuery: 失敗', () => {
       name: 'ChatLogQueryError',
       operation: 'countChats',
     });
+  });
+
+  it('noHitChats の 2 ページ目で失敗しても ChatLogQueryError（operation: noHitChats）。取れた分は返さない', async () => {
+    const { query, calls } = setup((_call, i) =>
+      i === 0 ? json({ entries: rawEntries('a', 1000), nextPageToken: 'p2' }) : new Response('err', { status: 500 }),
+    );
+    const err = (await query.noHitChats({ limit: 2000, since: SINCE }).catch((e: unknown) => e)) as ChatLogQueryError;
+
+    expect(calls).toHaveLength(2);
+    expect(err).toBeInstanceOf(ChatLogQueryError);
+    expect(err.operation).toBe('noHitChats');
+    expect((err.cause as Error).message).toContain('500');
   });
 
   it('認証ヘッダの取得や fetch 自体の失敗も ChatLogQueryError に包む', async () => {

@@ -53,14 +53,25 @@ export interface ChatCount {
 }
 
 /**
+ * noHitChats の結果。truncated は「上限まで読んでも、まだ続きがあった」（entries は新しい順で、続きは古い側）。
+ */
+export interface NoHitChats {
+  entries: ChatLogEntry[];
+  truncated: boolean;
+}
+
+/**
  * チャットログの照会。期間（since）は呼び出し側が決める（アダプタは時計を持たない）。
  * 失敗は ChatLogQueryError で reject する。
  */
 export interface ChatLogQuery {
   /** chat.answer_generated の新しい順。最大 limit 件。 */
   recentChats(opts: { limit: number }): Promise<ChatLogQueryResult<ChatLogEntry[]>>;
-  /** 場所が出なかった質問（通常のピンが 1 本も立たなかった回答。該当なしのときのピンの有無は問わない）。since 以降の新しい順。最大 limit 件。 */
-  noHitChats(opts: { limit: number; since: Date }): Promise<ChatLogQueryResult<ChatLogEntry[]>>;
+  /**
+   * 場所が出なかった質問（通常のピンが 1 本も立たなかった回答。該当なしのときのピンの有無は問わない）。
+   * since 以降の新しい順。最大 limit 件で、ページ送りで読む。limit まで読んでもなお続きがあれば truncated: true。
+   */
+  noHitChats(opts: { limit: number; since: Date }): Promise<ChatLogQueryResult<NoHitChats>>;
   /** 出力エラー 4 種（CHAT_ERROR_EVENTS）。since 以降の新しい順。最大 limit 件。 */
   errorChats(opts: { limit: number; since: Date }): Promise<ChatLogQueryResult<ChatErrorLogEntry[]>>;
   /** since 以降の chat.answer_generated の件数（上限 10,000 件で打ち切り。truncated で分かる）。 */

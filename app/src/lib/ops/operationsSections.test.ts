@@ -5,6 +5,7 @@ import {
   CHAT_LOG_ERROR_MESSAGE,
   CHAT_LOG_UNAVAILABLE_MESSAGE,
   loadChatLogSections,
+  NO_HIT_LIMIT,
   sectionDataOr,
   sectionMessages,
 } from './operationsSections';
@@ -46,7 +47,7 @@ describe('loadChatLogSections: 4 通り', () => {
 
     expect(sections).toEqual({
       recentChats: { state: 'ok', data: [entry('a', 0.2), entry('b')] },
-      noHitChats: { state: 'ok', data: [entry('n')] },
+      noHitChats: { state: 'ok', data: { entries: [entry('n')], truncated: false } },
       errorChats: { state: 'ok', data: [ERROR_ENTRY] },
       summary: {
         state: 'ok',
@@ -85,7 +86,7 @@ describe('loadChatLogSections: 4 通り', () => {
     const sections = await loadChatLogSections(query, NOW);
 
     expect(sections.errorChats).toEqual({ state: 'error' });
-    expect(sections.noHitChats).toEqual({ state: 'ok', data: [entry('n')] });
+    expect(sections.noHitChats).toEqual({ state: 'ok', data: { entries: [entry('n')], truncated: false } });
     expect(sections.recentChats.state).toBe('ok');
     expect(sections.summary.state).toBe('ok');
     expect(logs).toEqual([
@@ -172,6 +173,15 @@ describe('loadChatLogSections: サマリの組み合わせ規則', () => {
     expect((await loadChatLogSections(b, NOW)).summary).toEqual({ state: 'error' });
   });
 
+  it('場所が出なかった質問の上限は 2,000 件で、truncated もそのまま渡す', async () => {
+    expect(NO_HIT_LIMIT).toBe(2000);
+    const sections = await loadChatLogSections(
+      createFakeChatLogQuery({ noHitChats: [entry('a'), entry('b')], noHitTruncated: true }),
+      NOW,
+    );
+    expect(sections.noHitChats).toEqual({ state: 'ok', data: { entries: [entry('a'), entry('b')], truncated: true } });
+  });
+
   it('件数の truncated はそのまま渡す', async () => {
     const sections = await loadChatLogSections(
       createFakeChatLogQuery({ count: { count: 10000, truncated: true } }),
@@ -185,7 +195,7 @@ describe('loadChatLogSections: サマリの組み合わせ規則', () => {
 });
 
 describe('loadChatLogSections: 渡す引数', () => {
-  it('件数は 10、since は now から 7 日（該当なし・エラー）と 24 時間（件数）', async () => {
+  it('件数は 10（場所が出なかった質問だけ 2,000）、since は now から 7 日（該当なし・エラー）と 24 時間（件数）', async () => {
     const query = createFakeChatLogQuery();
     await loadChatLogSections(query, NOW);
     const sevenDaysAgo = new Date('2026-10-07T12:00:00.000Z');
@@ -194,7 +204,7 @@ describe('loadChatLogSections: 渡す引数', () => {
     expect(query.calls).toEqual(
       expect.arrayContaining([
         { op: 'recentChats', opts: { limit: 10 } },
-        { op: 'noHitChats', opts: { limit: 10, since: sevenDaysAgo } },
+        { op: 'noHitChats', opts: { limit: 2000, since: sevenDaysAgo } },
         { op: 'errorChats', opts: { limit: 10, since: sevenDaysAgo } },
         { op: 'countChats', opts: { since: oneDayAgo } },
       ]),
