@@ -8,6 +8,7 @@
  *  - 既存の点滅アニメ animate-pin-dot-blink（1.1s）を維持
  *  - ラベル: 直下に小さく「いま：{anchor.label}」
  */
+import { useVisitorText } from './i18n/visitorTextContext';
 
 const DOT_SIZE = 18;
 const BORDER_WIDTH = 3;
@@ -21,6 +22,7 @@ interface Props {
 }
 
 export default function CurrentLocationPin({ x, y, label }: Props) {
+  const text = useVisitorText();
   return (
     <div
       className="absolute pointer-events-none"
@@ -29,7 +31,7 @@ export default function CurrentLocationPin({ x, y, label }: Props) {
         top: `${y * 100}%`,
         transform: 'translate(-50%, -50%)',
       }}
-      aria-label={`現在地: ${label}`}
+      aria-label={text.currentLocationLabel(label)}
     >
       <span
         className="block rounded-full bg-brand-aqua shadow-lg animate-pin-dot-blink"
@@ -40,7 +42,8 @@ export default function CurrentLocationPin({ x, y, label }: Props) {
         }}
       />
       <span className="absolute left-1/2 top-full mt-1 -translate-x-1/2 px-1.5 py-0.5 bg-brand-aqua text-brand-green text-[10px] font-semibold rounded whitespace-nowrap shadow">
-        いま: {label}
+        {/* 前置きは画面の言語、名前は登録した日本語のまま（英語の画面でも日本語で読み上げる） */}
+        {text.currentLocationBadgePrefix} <span lang="ja">{label}</span>
       </span>
     </div>
   );

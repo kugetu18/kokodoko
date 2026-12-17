@@ -26,6 +26,12 @@
  *  - 詳細カード予告: 詳細カードを開ける（画像 or URL あり）スポットは、ピン右上 ⓘ
  *    サブバッジ + チップ末尾 ⓘ マークで予告。詳細カードはピンタップ専用に統一し、
  *    チップタップは pan + 強発光のみ（操作モデル: ピンタップ = 詳細を開く唯一の入口）。
+ *  - 言語: 日本語と英語。最初の言語はサーバーが端末の設定から決めて initialLocale で渡す（サーバーと
+ *    ブラウザーの描画をそろえる）。切り替えは画面の中の状態だけで、保存しない（Cookie・localStorage・URL を使わない）。
+ *    切り替えでは辞書（Context）と lang を差し替えるだけで、部品を作り直さない。入力中の文字・検索結果・
+ *    シートの開き具合・地図の位置・ロゴの最初の動きは、そのまま残る。
+ *    スポット名・ラベル・現在地の名前などの登録した文字は、登録した日本語のまま出す（名前だけを出す所には lang="ja" を付ける）。
+ *    回答の言語は、質問の言語に合わせるサーバーの仕組みのままで、画面の言語では変えない。
  *
  * area の自己同定は CurrentLocationPin のラベル（「いま: {anchor.label}」）に集約し、
  * 上部ヘッダ（area.name の帯）は設けない。
@@ -46,6 +52,9 @@ import SearchBar from './visitor/SearchBar';
 import LogoIntro from './visitor/LogoIntro';
 import SpotChip from './visitor/SpotChip';
 import { useBottomSheet, SNAP_HEIGHT_VH } from './visitor/hooks/useBottomSheet';
+import { VISITOR_TEXT, type VisitorLocale } from './visitor/i18n/visitorText';
+import { VisitorTextProvider, useVisitorText } from './visitor/i18n/visitorTextContext';
+import { chatFailureText, readChatResponse, type ChatFailure } from './visitor/chatResponse';
 
 // ZoomControls FAB の基本下端マージン。シート展開中は peek/expanded 高さ分上に押し上げる
 const FAB_BASE_BOTTOM_PX = 24;
@@ -79,13 +88,19 @@ interface Props {
   area: Area;
   anchor: AnchorPoint;
   spots: Spot[];
+  // 最初の言語（サーバーが端末の言語の設定から決める）
+  initialLocale: VisitorLocale;
 }
 
-export default function VisitorView({ area, anchor, spots }: Props) {
+export default function VisitorView({ area, anchor, spots, initialLocale }: Props) {
+  const [locale, setLocale] = useState<VisitorLocale>(initialLocale);
+  // この部品は自分で辞書を配る側なので、Context ではなく辞書を直接引く
+  const text = VISITOR_TEXT[locale];
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  // 失敗は文ではなく種類で持ち、表示のときに今の言語の文にする（表示中に切り替えても、新しい言語になる）
+  const [error, setError] = useState<ChatFailure | null>(null);
   // 結果モードに表示する「最後に送信した検索語」。null のときは入力モード
   const [resultQuery, setResultQuery] = useState<string | null>(null);
   // タップで詳細カードを開いているスポット id
@@ -150,19 +165,30 @@ export default function VisitorView({ area, anchor, spots }: Props) {
     // 検索送信と同時にシートを peek に上昇させ、スケルトンを露出
     sheet.open();
     try {
-      // history は送らない（chat API 側で直前ターンの引きずりを防ぐ）
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message,
-          areaId: area.id,
-          // 現在地はアンカーの id だけを送る（サーバーが id でエリアのアンカーと照合する）
-          anchor: { id: anchor.id } satisfies ChatRequestAnchor,
-        }),
-      });
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error || '応答の生成に失敗しました');
+      let res: Response;
+      try {
+        // history は送らない（chat API 側で直前ターンの引きずりを防ぐ）
+        res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message,
+            areaId: area.id,
+            // 現在地はアンカーの id だけを送る（サーバーが id でエリアのアンカーと照合する）
+            anchor: { id: anchor.id } satisfies ChatRequestAnchor,
+          }),
+        });
+      } catch {
+        // 通信の失敗。ブラウザーの生のエラー文は出さない
+        setError({ kind: 'network' });
+        return;
+      }
+      const result = await readChatResponse(res);
+      if (!result.ok) {
+        setError(result.failure);
+        return;
+      }
+      const data = result.body;
       setTurns((prev) => [
         ...prev,
         {
@@ -175,8 +201,6 @@ export default function VisitorView({ area, anchor, spots }: Props) {
             : {}),
         },
       ]);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '応答の生成に失敗しました');
     } finally {
       setBusy(false);
     }
@@ -237,148 +261,156 @@ export default function VisitorView({ area, anchor, spots }: Props) {
   }
 
   return (
-    <div className="relative flex flex-col flex-1 min-h-0">
-      {/* 画面上部のクリーム色の帯（ヘッダ）。検索ピルは帯の中に格納される（浮遊しない）。 */}
-      <SearchBar
-        value={input}
-        onChange={setInput}
-        onSubmit={handleSubmit}
-        resultQuery={resultQuery}
-        onBack={backToInput}
-        onClear={clearAll}
-        busy={busy}
-      />
-
-      {/* マップ領域（flex-1 で残り高さを占有） */}
-      <div className="flex-1 min-h-0 relative">
-        <MapCanvas
-          area={area}
-          anchor={anchor}
-          matchedSpots={matchedSpots}
-          onSelectSpot={handlePinTap}
-          onBackgroundTap={handleMapBackgroundTap}
-          // 検索バーは上部の帯に格納され、マップキャンバスは帯の下から始まる（浮遊して
-          // マップを覆わない）。したがって visible 中央の算出に上端 inset は不要。
-          topInsetPx={0}
-          // シートが覆う高さ vh。マップの visible 中央算出に使う。
-          // - シート hidden: 0
-          // - シート peek/expanded: peek 高さ。expanded でも peek 同等にして
-          //   visible 中央が頻繁に動かないようにする（マップ位置を安定させる）。
-          bottomInsetVh={sheet.state === 'hidden' ? 0 : SNAP_HEIGHT_VH.peek}
-          // 初期マウント + 検索クリアのたびに変化させ、アンカー中央配置を再発火させる
-          anchorCenterSignature={`anchor:${centerNonce}`}
-          highlight={pinHighlight}
-          // シート peek/expanded で FAB をシート上端まで押し上げる（hidden では基本位置）
-          zoomFabBottomCss={
-            sheet.state === 'hidden'
-              ? `${FAB_BASE_BOTTOM_PX}px`
-              : `calc(${FAB_BASE_BOTTOM_PX}px + ${SNAP_HEIGHT_VH[sheet.state]}vh)`
-          }
+    <VisitorTextProvider value={text}>
+      {/* lang は画面の言語。全体の layout の html の lang（ja）は変えない */}
+      <div className="relative flex flex-col flex-1 min-h-0" lang={locale}>
+        {/* 画面上部のクリーム色の帯（ヘッダ）。検索ピルは帯の中に格納される（浮遊しない）。 */}
+        <SearchBar
+          value={input}
+          onChange={setInput}
+          onSubmit={handleSubmit}
+          resultQuery={resultQuery}
+          onBack={backToInput}
+          onClear={clearAll}
+          busy={busy}
+          locale={locale}
+          onLocaleChange={setLocale}
         />
-        {/* 開いた直後だけ地図の上寄りに出るロゴ。CSS だけで動いて消える。
-            条件での出し分けや key を付けると、描き直しで動きが最初からやり直しになるので付けない */}
-        <LogoIntro />
-      </div>
 
-      <AnswerSheet controller={sheet} disabled={Boolean(selectedSpot)}>
-        <h2 className="text-sm font-semibold pt-1 text-brand-green">
-          {busy
-            ? '応答を生成中…'
-            : latestModelTurn
-            ? matchedCount > 0
-              ? `${matchedCount} 件見つかりました`
-              : '案内できる場所が見つかりませんでした'
-            : '気になることを聞いてみてください'}
-        </h2>
-        {busy && <AnswerSkeleton />}
-        {error && (
-          <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md p-2">
-            {error}
-          </div>
-        )}
-        {!busy && matchedCount > 0 && (
-          // 件数の下に番号付きチップを並べる。横方向に流して折り返し
-          <div className="flex flex-wrap gap-1.5">
-            {matchedSpots.map((s, idx) => {
-              // chipHighlight 自体の存在チェックを三項条件に組み込んで TS の絞り込みを通す
-              const isHighlighted = chipHighlight != null && chipHighlight.spotId === s.id;
-              const chipKey = isHighlighted ? `${s.id}#${chipHighlight.nonce}` : s.id;
-              // ピン右上 ⓘ サブバッジと対応する詳細あり予告マーク
-              const hasDetail = spotHasCard(s);
-              return (
-                <SpotChip
-                  key={chipKey}
-                  number={idx + 1}
-                  label={s.name}
-                  hasDetail={hasDetail}
-                  highlighted={isHighlighted}
-                  onSelect={() => handleChipTap(s)}
-                />
-              );
-            })}
-          </div>
-        )}
-        {/* 本文は peek でもチラ見せ（AnswerSheet が下端フェード）、expanded で全文。
-            チップ群と視覚的に区切るため上に境界線を入れる。 */}
-        {!busy && latestModelTurn && (
-          <div className="space-y-3 pt-2 border-t border-gray-100">
-            <p className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed">
-              {latestModelTurn.text}
-            </p>
-            {latestModelTurn.citations && latestModelTurn.citations.length > 0 && (
-              <div className="text-[11px] text-gray-500 pt-2 border-t border-gray-100">
-                参照:{' '}
-                {latestModelTurn.citations
-                  .map((c) => c.title)
-                  .filter(Boolean)
-                  .join(' / ')}
-              </div>
-            )}
-          </div>
-        )}
-      </AnswerSheet>
+        {/* マップ領域（flex-1 で残り高さを占有） */}
+        <div className="flex-1 min-h-0 relative">
+          <MapCanvas
+            area={area}
+            anchor={anchor}
+            matchedSpots={matchedSpots}
+            onSelectSpot={handlePinTap}
+            onBackgroundTap={handleMapBackgroundTap}
+            // 検索バーは上部の帯に格納され、マップキャンバスは帯の下から始まる（浮遊して
+            // マップを覆わない）。したがって visible 中央の算出に上端 inset は不要。
+            topInsetPx={0}
+            // シートが覆う高さ vh。マップの visible 中央算出に使う。
+            // - シート hidden: 0
+            // - シート peek/expanded: peek 高さ。expanded でも peek 同等にして
+            //   visible 中央が頻繁に動かないようにする（マップ位置を安定させる）。
+            bottomInsetVh={sheet.state === 'hidden' ? 0 : SNAP_HEIGHT_VH.peek}
+            // 初期マウント + 検索クリアのたびに変化させ、アンカー中央配置を再発火させる
+            anchorCenterSignature={`anchor:${centerNonce}`}
+            highlight={pinHighlight}
+            // シート peek/expanded で FAB をシート上端まで押し上げる（hidden では基本位置）
+            zoomFabBottomCss={
+              sheet.state === 'hidden'
+                ? `${FAB_BASE_BOTTOM_PX}px`
+                : `calc(${FAB_BASE_BOTTOM_PX}px + ${SNAP_HEIGHT_VH[sheet.state]}vh)`
+            }
+          />
+          {/* 開いた直後だけ地図の上寄りに出るロゴ。CSS だけで動いて消える。
+              条件での出し分けや key を付けると、描き直しで動きが最初からやり直しになるので付けない */}
+          <LogoIntro />
+        </div>
 
-      {/* 検索結果保持中にユーザーがシートを hidden まで下げた後、
-          結果を再表示するための復活ピル（hidden → peek）。ZoomControls (右下) と被らない
-          よう左下に配置し、SafeArea を加算してホームインジケータと重ならない位置に置く。 */}
-      {latestModelTurn && sheet.state === 'hidden' && !selectedSpot && (
-        <button
-          type="button"
-          onClick={() => sheet.snapTo('peek')}
-          className="fixed left-3 z-30 px-3 py-2 bg-white/95 backdrop-blur shadow-md rounded-full border border-black/5 flex items-center gap-1.5 text-sm text-gray-800 active:scale-95 transition-transform"
-          style={{ bottom: `calc(${FAB_BASE_BOTTOM_PX}px + env(safe-area-inset-bottom))` }}
-          aria-label={
-            matchedCount > 0
-              ? `検索結果を再表示（${matchedCount}件）`
-              : '検索結果を再表示'
-          }
-        >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
+        <AnswerSheet controller={sheet} disabled={Boolean(selectedSpot)}>
+          <h2 className="text-sm font-semibold pt-1 text-brand-green">
+            {busy
+              ? text.generatingHeading
+              : latestModelTurn
+              ? matchedCount > 0
+                ? text.foundSpotsHeading(matchedCount)
+                : text.noSpotsHeading
+              : text.askPromptHeading}
+          </h2>
+          {busy && <AnswerSkeleton />}
+          {error && (
+            <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md p-2">
+              {chatFailureText(error, text)}
+            </div>
+          )}
+          {!busy && matchedCount > 0 && (
+            // 件数の下に番号付きチップを並べる。横方向に流して折り返し
+            <div className="flex flex-wrap gap-1.5">
+              {matchedSpots.map((s, idx) => {
+                // chipHighlight 自体の存在チェックを三項条件に組み込んで TS の絞り込みを通す
+                const isHighlighted = chipHighlight != null && chipHighlight.spotId === s.id;
+                const chipKey = isHighlighted ? `${s.id}#${chipHighlight.nonce}` : s.id;
+                // ピン右上 ⓘ サブバッジと対応する詳細あり予告マーク
+                const hasDetail = spotHasCard(s);
+                return (
+                  <SpotChip
+                    key={chipKey}
+                    number={idx + 1}
+                    label={s.name}
+                    hasDetail={hasDetail}
+                    highlighted={isHighlighted}
+                    onSelect={() => handleChipTap(s)}
+                  />
+                );
+              })}
+            </div>
+          )}
+          {/* 本文は peek でもチラ見せ（AnswerSheet が下端フェード）、expanded で全文。
+              チップ群と視覚的に区切るため上に境界線を入れる。 */}
+          {!busy && latestModelTurn && (
+            <div className="space-y-3 pt-2 border-t border-gray-100">
+              <p className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed">
+                {latestModelTurn.text}
+              </p>
+              {latestModelTurn.citations && latestModelTurn.citations.length > 0 && (
+                <div className="text-[11px] text-gray-500 pt-2 border-t border-gray-100">
+                  {text.citationsPrefix}{' '}
+                  {/* 出典の題は登録した文字なので、日本語のまま */}
+                  <span lang="ja">
+                    {latestModelTurn.citations
+                      .map((c) => c.title)
+                      .filter(Boolean)
+                      .join(' / ')}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </AnswerSheet>
+
+        {/* 検索結果保持中にユーザーがシートを hidden まで下げた後、
+            結果を再表示するための復活ピル（hidden → peek）。ZoomControls (右下) と被らない
+            よう左下に配置し、SafeArea を加算してホームインジケータと重ならない位置に置く。 */}
+        {latestModelTurn && sheet.state === 'hidden' && !selectedSpot && (
+          <button
+            type="button"
+            onClick={() => sheet.snapTo('peek')}
+            className="fixed left-3 z-30 px-3 py-2 bg-white/95 backdrop-blur shadow-md rounded-full border border-black/5 flex items-center gap-1.5 text-sm text-gray-800 active:scale-95 transition-transform"
+            style={{ bottom: `calc(${FAB_BASE_BOTTOM_PX}px + env(safe-area-inset-bottom))` }}
+            aria-label={
+              matchedCount > 0
+                ? text.reopenResultsWithCountLabel(matchedCount)
+                : text.reopenResultsLabel
+            }
           >
-            <path d="M18 15l-6-6-6 6" />
-          </svg>
-          <span>
-            {matchedCount > 0 ? `結果を表示（${matchedCount}件）` : '結果を表示'}
-          </span>
-        </button>
-      )}
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M18 15l-6-6-6 6" />
+            </svg>
+            <span>
+              {matchedCount > 0 ? text.reopenResultsWithCountButton(matchedCount) : text.reopenResultsButton}
+            </span>
+          </button>
+        )}
 
-      {selectedSpot && (
-        <SpotDetailCard
-          spot={selectedSpot}
-          onClose={() => setSelectedSpotId(null)}
-        />
-      )}
-    </div>
+        {selectedSpot && (
+          <SpotDetailCard
+            spot={selectedSpot}
+            onClose={() => setSelectedSpotId(null)}
+          />
+        )}
+      </div>
+    </VisitorTextProvider>
   );
 }
 
@@ -388,6 +420,7 @@ export default function VisitorView({ area, anchor, spots }: Props) {
  * 背景タップ / × で閉じる。
  */
 function SpotDetailCard({ spot, onClose }: { spot: Spot; onClose: () => void }) {
+  const text = useVisitorText();
   // labels の全ラベル（設備・対象者・雰囲気・ドメイン・自由）を表示する。labels 自体が空なら categoryLabel も空。
   const categoryLabel = spot.labels
     .map((v) => CATEGORY_LABEL.get(v) ?? v)
@@ -399,7 +432,7 @@ function SpotDetailCard({ spot, onClose }: { spot: Spot; onClose: () => void }) 
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label={`${spot.name} の詳細`}
+      aria-label={text.spotDetailLabel(spot.name)}
     >
       <div
         className="bg-white rounded-lg shadow-xl max-w-sm w-full overflow-hidden"
@@ -410,12 +443,15 @@ function SpotDetailCard({ spot, onClose }: { spot: Spot; onClose: () => void }) 
           <img
             src={blobProxyPath(spot.imagePath)}
             alt={spot.name}
+            // スポット名は登録した日本語のまま読み上げる
+            lang="ja"
             className="w-full max-h-60 object-contain bg-gray-50"
           />
         )}
         <div className="p-4 space-y-3">
           <div className="flex items-start justify-between gap-2">
-            <div>
+            {/* スポット名とラベルは登録した文字なので、日本語のまま */}
+            <div lang="ja">
               <h3 className="text-base font-semibold">{spot.name}</h3>
               {categoryLabel && (
                 <p className="text-xs text-gray-500 mt-0.5">{categoryLabel}</p>
@@ -426,7 +462,7 @@ function SpotDetailCard({ spot, onClose }: { spot: Spot; onClose: () => void }) 
               onClick={onClose}
               // 白地との比を 4.5:1 以上にするため gray-500（gray-400 では足りない）
               className="text-gray-500 hover:text-gray-700 text-xl leading-none -mt-1"
-              aria-label="閉じる"
+              aria-label={text.closeLabel}
             >
               ×
             </button>
@@ -438,7 +474,7 @@ function SpotDetailCard({ spot, onClose }: { spot: Spot; onClose: () => void }) 
               rel="noopener noreferrer"
               className="flex items-center justify-center gap-1.5 w-full bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold py-2.5 rounded-md"
             >
-              🔗 公式サイトでメニュー・詳細を見る ↗
+              {text.officialSiteLink}
             </a>
           )}
         </div>

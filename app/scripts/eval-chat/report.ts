@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { LatencyStats, Ratio, RunAggregate, UsageAverages } from './grade';
+import type { ForeignMetrics, LatencyStats, Ratio, RunAggregate, UsageAverages } from './grade';
 import type { CostMode, ModelPrice, PriceSource } from './prices';
 import { CATEGORIES, CATEGORY_LABELS_JA, selectionHash } from './questions';
 import type { RunResult } from './runner';
@@ -11,8 +11,30 @@ import type { RunResult } from './runner';
  * run.json の版。
  *  - 2: 費用のキー noCache（命中 0% 換算）を uncached（キャッシュ無し換算）に改名。単価の出典から table+env を廃止
  *       （表にあるモデルは常に表の単価）。config.endpoint（接続先のホスト）を追加。費用と usage は再実行の前の試行も合算。
+ *  - 3: metrics.foreign（外国語の質問の該当なしの記録・案内所の場所の答え・答えの言語・登録名）を追加。
+ *       問題セットのハッシュと問数は、抜き出しの対象の問題（名前を挙げたときだけ選ぶ種類は、挙げたときだけ）で数える。
  */
-export const RUN_JSON_SCHEMA_VERSION = 2;
+export const RUN_JSON_SCHEMA_VERSION = 3;
+
+/** 外国語の質問の指標の行（見出しと、run.json からの値の取り出し）。summary.md・compare.md で共通。 */
+export const FOREIGN_METRIC_ROWS: ReadonlyArray<readonly [label: string, key: Exclude<keyof ForeignMetrics, 'chats'>]> = [
+  ['外国語の該当なしが、該当なしと記録される形になった率', 'noneRecorded'],
+  ['　同（案内所を選ばれやすい事柄だけ）', 'noneRecordedInfoDesk'],
+  ['外国語で案内所を聞いた答えが、通常のピンのまま残った率', 'placeKept'],
+  ['　同（案内窓口のスポットが通常のピンに入った率）', 'placePinnedFallback'],
+  ['外国語の質問に同じ言語で答えた率', 'langMatch'],
+  ['　同（外国語の該当なしだけ）', 'langMatchNone'],
+  ['外国語の該当なしで、日本語の設定文言が訳されずに出た率', 'fallbackCopied'],
+  ['外国語の該当なしの答えに、日本語の設定文言が部分的に残った率（仮名・設定文言の漢字の語。登録名は除く）', 'fallbackResidue'],
+  ['通常のピンの登録名がそのまま出た率', 'namesVerbatim'],
+  ['中国語・韓国語の答えで括弧の中が英語になった件数', 'parenEnglish'],
+];
+
+/** 外国語の質問の指標の値（古い run.json で項目が無ければ「—」）。 */
+export function fmtForeign(metrics: RunJson['metrics'], key: Exclude<keyof ForeignMetrics, 'chats'>): string {
+  const value = metrics.foreign?.[key];
+  return value ? fmtRatio(value) : '—（この版の run.json に無い）';
+}
 
 /** 費用の見出し（summary.md・compare.md で共通）。 */
 export const COST_LABELS: Record<CostMode, string> = {
@@ -37,6 +59,8 @@ export interface RunJson {
     effort: string;
     seed: number;
     limit: number | 'all';
+    /** 先に全問を入れた問題の種類（この項目が無い古い run.json は指定なし）。 */
+    includeAll?: string[];
     runs: number;
     label: string | null;
     spotCount: number;
@@ -87,6 +111,7 @@ export function buildRunJson(result: RunResult, options: { gitCommit?: string | 
       effort: config.effort,
       seed: config.seed,
       limit: config.limit,
+      includeAll: config.includeAll,
       runs: config.runs,
       label: config.label,
       spotCount: config.spotCount,
@@ -174,7 +199,7 @@ export function buildSummaryMarkdown(run: RunJson): string {
     `| provider / model / effort | ${c.provider} / ${c.model} / ${c.effort} |`,
     `| 接続先 | ${c.endpoint} |`,
     `| label | ${c.label ?? '—'} |`,
-    `| 問題 | ${c.selectedCount} 問（全 ${c.questionCount} 問から。limit ${c.limit}）× ${c.runs} 回 = ${m.chats} チャット |`,
+    `| 問題 | ${c.selectedCount} 問（全 ${c.questionCount} 問から。limit ${c.limit}${c.includeAll?.length ? `。全問を入れた種類 ${c.includeAll.join(', ')}` : ''}）× ${c.runs} 回 = ${m.chats} チャット |`,
     `| seed / spotCount | ${c.seed} / ${c.spotCount} |`,
     `| データ / 問題 / 抜き出しのハッシュ | ${c.dataHash.slice(0, 12)} / ${c.questionsHash.slice(0, 12)} / ${c.selectionHash.slice(0, 12)} |`,
     `| 毎分の上限 / 並列 | ${c.chatsPerMinute} / ${c.concurrency} |`,
@@ -213,6 +238,14 @@ export function buildSummaryMarkdown(run: RunJson): string {
     `| 曖昧でピンがすべて許容集合 | ${fmtRatio(m.reference.ambiguousAccepted)} |`,
     `| 複合で needsKnowledge=true | ${fmtRatio(m.reference.compoundNeedsKnowledge)} |`,
     `| 複合でピンの先頭一致 | ${fmtRatio(m.reference.compoundHead)} |`,
+    '',
+    `## 外国語の質問（${m.foreign?.chats ?? 0} チャット）`,
+    '',
+    '| 項目 | 値 |',
+    '|---|---|',
+    ...FOREIGN_METRIC_ROWS.map(([label, key]) => `| ${label} | ${fmtForeign(m, key)} |`),
+    '',
+    '- 答えの言語は、スポットなどの固有名と、設定文言の片仮名の名前を除いて判定する。',
     '',
     '## 遅延（ms。p50 / p95）',
     '',

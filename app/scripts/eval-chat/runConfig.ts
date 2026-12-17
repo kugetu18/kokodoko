@@ -4,6 +4,7 @@ import { parseLlmEffort } from '@/lib/llm/effort';
 import type { LlmEffort } from '@/lib/llm/types';
 import { DEFAULT_LIMIT, DEFAULT_RUNS, PROVIDERS, parseLimit, parsePositiveInt, type EvalProvider } from './cliArgs';
 import { DEFAULT_SPOT_COUNT } from './dataset';
+import { parseCategoryList, type QuestionCategory } from './questions';
 
 export const DEFAULT_SEED = 20261001;
 
@@ -23,6 +24,8 @@ export interface RunConfig {
   effort: LlmEffort;
   seed: number;
   limit: number | 'all';
+  /** 先に全問を入れる問題の種類（--include-all。指定なしは []）。 */
+  includeAll: QuestionCategory[];
   runs: number;
   label: string | null;
   spotCount: number;
@@ -122,6 +125,7 @@ export function readRunConfig(env: Env, now: Date, appDir: string): RunConfig {
   const seed = intOr('EVAL_SEED', DEFAULT_SEED);
   const rawLimit = trimmed(env, 'EVAL_LIMIT');
   const limit = rawLimit === undefined ? DEFAULT_LIMIT : parseLimit(rawLimit);
+  const includeAll = parseCategoryList(env.EVAL_INCLUDE_ALL);
   const runs = intOr('EVAL_RUNS', DEFAULT_RUNS);
   const spotCount = intOr('EVAL_SPOT_COUNT', DEFAULT_SPOT_COUNT);
   const chatsPerMinute = intOr('EVAL_CHATS_PER_MINUTE', RATE_DEFAULTS[provider].chatsPerMinute);
@@ -138,6 +142,7 @@ export function readRunConfig(env: Env, now: Date, appDir: string): RunConfig {
     effort,
     seed,
     limit,
+    includeAll,
     runs,
     label: trimmed(env, 'EVAL_LABEL') ?? null,
     spotCount,

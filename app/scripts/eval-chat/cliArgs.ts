@@ -30,6 +30,12 @@ run のオプション:
   --effort <値>              none | low | medium | high（LLM_EFFORT に写す。省略時は環境の LLM_EFFORT、
                              それも無ければ none）
   --limit <N|all>            問題数（既定 ${DEFAULT_LIMIT}。種類ごとに均等に抜く。all で全問）
+  --include-all <種類,...>   先に全問を入れる問題の種類（カンマ区切り。例 multilingual,none）。残りの枠は
+                             ほかの種類から均等に埋める。limit が足りなければ、挙げた種類の中から均等に抜く
+                             foreignNone（外国語の該当なし 24 問）と foreignPlace（外国語で案内所 6 問）は、
+                             ここで挙げたときだけ選ぶ（--limit all でも）。例:
+                               --include-all foreignNone,foreignPlace --limit 30（その 30 問だけ）
+                               --include-all multilingual,foreignNone,foreignPlace --limit 60（外国語の 60 問だけ）
   --runs <N>                 同じ問題を流す回数（既定 ${DEFAULT_RUNS}）
   --seed <N>                 データと問題のシード（既定 20261001）
   --label <文字列>           run.json と比較表に載せる名札
@@ -87,7 +93,7 @@ function isOneOf<T extends string>(values: readonly T[], raw: string): raw is T 
 }
 
 const RUN_ONLY = [
-  'provider', 'model', 'effort', 'limit', 'runs', 'seed', 'chats-per-minute', 'concurrency',
+  'provider', 'model', 'effort', 'limit', 'include-all', 'runs', 'seed', 'chats-per-minute', 'concurrency',
 ] as const;
 
 export function parseCliArgs(argv: readonly string[], context: CliContext): CliCommand {
@@ -103,6 +109,7 @@ export function parseCliArgs(argv: readonly string[], context: CliContext): CliC
         model: { type: 'string' },
         effort: { type: 'string' },
         limit: { type: 'string' },
+        'include-all': { type: 'string' },
         runs: { type: 'string' },
         seed: { type: 'string' },
         label: { type: 'string' },
@@ -151,6 +158,8 @@ export function parseCliArgs(argv: readonly string[], context: CliContext): CliC
   }
 
   env.EVAL_LIMIT = String(v.limit !== undefined ? parseLimit(v.limit) : DEFAULT_LIMIT);
+  // 種類の名前の確かめは runConfig で行う（このファイルは問題セットを import しないため）
+  if (v['include-all'] !== undefined) env.EVAL_INCLUDE_ALL = v['include-all'];
   env.EVAL_RUNS = String(v.runs !== undefined ? parsePositiveInt('--runs', v.runs) : DEFAULT_RUNS);
   if (v.seed !== undefined) env.EVAL_SEED = String(parsePositiveInt('--seed', v.seed));
   if (v['chats-per-minute'] !== undefined) {

@@ -14,6 +14,7 @@ Web アプリ kokodoko を動かす GCP 環境を Terraform で定義する。�
 | `cloud_run.tf` | Cloud Run サービス（認証なしで公開）と環境変数 |
 | `secrets.tf` | 管理画面の Google ログイン用シークレット 2 つ（入れ物だけ）と、実行用サービスアカウントへの読み取り権限 |
 | `scheduler.tf` | 5 分おきに `/api/health` を叩くウォームアップ |
+| `domain_mapping.tf` | 独自ドメインの割り当て（Cloud Run のドメインマッピング）。`custom_domain` を書いたときだけ作る。手順は「独自ドメインの割り当て」 |
 | `github_deploy.tf` | GitHub Actions からデプロイするための受け口（Workload Identity 連携とデプロイ用サービスアカウント）。デプロイのワークフローそのものは、このリポジトリに含まれない |
 
 リージョンは既定で `asia-northeast1`。Cloud Run のコンテナイメージは、初回だけ仮のイメージ（hello）で作る。アプリのイメージへの差し替えは Terraform の外で行い（手元からの手順は「初回のデプロイ（手元から）」）、Terraform はイメージの変更を追わない。
@@ -70,6 +71,7 @@ Web アプリ kokodoko を動かす GCP 環境を Terraform で定義する。�
    - 上の 3 つには、デプロイのワークフローを実行するリポジトリ（デプロイ元）のものを入れる。認証に使われるトークンには、ワークフローを動かしているリポジトリの名前と ID が入り、受け口はこの 3 つに一致するトークンだけを通す。公開用のリポジトリとデプロイ元のリポジトリが別なら、公開用の番号ではなく、デプロイ元の番号を入れる。デプロイ元が非公開のリポジトリなら、`gh` はそのリポジトリを読める認証で実行する。番号を間違えて適用すると、デプロイは認証の段で止まる（Cloud Run に触れる前に止まるので、動いているサービスは止まらない）。適用の前の確かめ方は、「管理画面の Google ログイン」の手順 3、適用の後の確かめ方は「GitHub Actions の設定」を参照
    - GitHub Actions からデプロイしない場合も、上の 3 つは必須（Workload Identity 連携の受け口を作るために使う）。自分のリポジトリの値を入れればよい
    - `app_origin`・`admin_oauth_client_id`・`admin_allowed_emails`：管理画面の Google ログイン用。手順 2 で決めた `app_origin` と、控えたクライアント ID を書く
+   - `custom_domain`（任意）：独自ドメインを Cloud Run に割り当てるときだけ書く。初回の適用では書かず、アプリが動いた後に「独自ドメインの割り当て」の手順で足すほうが安全
    - デプロイを受け付けるのは、`github_repository` のリポジトリの `main` ブランチからの実行だけ
 
 4. 状態ファイル用のバケットを手で作る（Terraform の管理外）。
@@ -119,10 +121,11 @@ Web アプリ kokodoko を動かす GCP 環境を Terraform で定義する。�
 
 `app_origin` は必須の変数で、最初の `terraform plan` / `apply` の前に値が要る。アプリが公開される URL のオリジンを、`https://<ホスト名>` の形で書く（末尾のスラッシュとパスは付けない。この形でないと `variables.tf` の検証で止まる）。
 
-- 独自ドメインを使う場合：`https://<ドメイン>`。最初からこの値で進められる。
-- 独自ドメインが無く、Cloud Run の URL を使う場合：Cloud Run の URL は、サービスを作った後に、出力 `cloud_run_url` で分かる。そこで、1 回目の適用では仮の値（たとえば `https://example.com`）を入れて進め、サービスができた後に、出力された URL に直して、もう一度適用する（下の手順 4）。仮の値のあいだは、未ログインで `/admin` を開くと、仮の値のホストのログインへ転送されるので、管理画面にはログインできない。この「仮の値で進める」流れは、手元では実行して確かめていない。
+推奨の流れは、まず Cloud Run の URL（`run.app`）で動かし、その後に独自ドメインへ切り替える 1 つだけ。Cloud Run の URL は、サービスを作った後に、出力 `cloud_run_url` で分かる。そこで、1 回目の適用では仮の値（たとえば `https://example.com`）を入れて進め、サービスができた後に、出力された URL に直して、もう一度適用する（下の手順 4・5）。仮の値のあいだは、未ログインで `/admin` を開くと、仮の値のホストのログインへ転送されるので、管理画面にはログインできない。この「仮の値で進める」流れは、手元では実行して確かめていない。独自ドメインへの切り替えは、アプリが動いた後に「独自ドメインの割り当て」で行う。
 
-OAuth クライアントの承認済みのリダイレクト URI（`<app_origin>/auth/callback`）も、同じ値に合わせる。仮の値を使った場合は、URL が決まった後に、リダイレクト URI も直す（下の手順 5）。
+最初から独自ドメインの値を入れる流れは勧めない。ドメインの割り当てはアプリを載せた後なので、それまでそのドメインでは開けず、ログインもできないため。
+
+OAuth クライアントの承認済みのリダイレクト URI（`<app_origin>/auth/callback`）は、`app_origin` を変える前に、新しい値のものを足す（下の手順 4・5）。
 
 ### OAuth クライアントの作成
 
@@ -130,7 +133,7 @@ Google Cloud コンソールでの手作業。
 
 - 先に、同意画面（「Google Auth Platform」）を設定する。手順は [../docs/SETUP.md](../docs/SETUP.md) の「管理画面の Google ログイン用 OAuth クライアントの作成」に従う。公開ステータスが「テスト中」の間は、テストユーザーに登録したアカウントだけが Google の認可を通れるので、テストユーザーには `admin_allowed_emails` と同じアドレスを登録する
 - 「API とサービス」→「認証情報」で、OAuth クライアント ID を作る。アプリケーションの種類は「ウェブ アプリケーション」
-- 承認済みのリダイレクト URI は `<app_origin>/auth/callback`（適用の後に出る `oauth_redirect_uri` の出力と同じ値）。`app_origin` が仮の値のときは、仮の値のまま（たとえば `https://example.com/auth/callback`）登録しておき、手順 5 で直す。クライアント ID は、リダイレクト URI を直しても変わらない
+- 承認済みのリダイレクト URI は `<app_origin>/auth/callback`（適用の後に出る `oauth_redirect_uri` の出力と同じ値）。`app_origin` が仮の値のときは、仮の値のまま（たとえば `https://example.com/auth/callback`）登録しておき、手順 4 で実際の URL のものを足す。クライアント ID は、リダイレクト URI を足しても変わらない
 - 作成後に出る「クライアント ID」を `admin_oauth_client_id` に、「クライアント シークレット」を手順 2 で登録する値として控える
 
 ### 手順
@@ -170,20 +173,20 @@ Cloud Run は、版が 1 つも無いシークレットを参照するリビジ�
    terraform apply
    ```
 
-4. 独自ドメインが無く、`app_origin` に仮の値を入れていた場合：サービスができた後に、出力された URL に直す。
+4. `app_origin` に仮の値を入れていた場合：サービスができた後に、実際の URL を調べ、OAuth クライアントの承認済みのリダイレクト URI に、先に足す。
 
    ```sh
    terraform output cloud_run_url
    ```
 
-   出力された URL を `terraform.tfvars` の `app_origin` に書き、もう一度適用する。差分が `APP_ORIGIN` だけであることを、`plan` で確かめる。
+   Google Cloud コンソールで、`<cloud_run_url の値>/auth/callback` を足す（仮の値のものは、あとで消してよい）。Google の説明では、変更が効くまでに 5 分から数時間かかることがある。
+5. 手順 4 が効くまで待ってから、`terraform.tfvars` の `app_origin` に、手順 4 の URL を書き、もう一度適用する。`plan` では、リソースの差分が `APP_ORIGIN` だけであること（出力 `oauth_redirect_uri` の変更も出る）を確かめる。反映の前に切り替えると、ログインが `redirect_uri_mismatch` で失敗することがある。失敗したら、待ってからやり直すか、`app_origin` を元に戻して適用する。
 
    ```sh
    terraform plan
    terraform apply
    ```
 
-5. OAuth クライアントの承認済みのリダイレクト URI を、`terraform output oauth_redirect_uri` の値に直す（Google Cloud コンソール。仮の値を登録した場合）。Google の説明では、変更が効くまでに 5 分から数時間かかることがある。
 6. 出力を確かめる。
 
    ```sh
@@ -195,6 +198,7 @@ Cloud Run は、版が 1 つも無いシークレットを参照するリビジ�
    - `artifact_registry_repository`：イメージの push 先
    - `cloud_run_url`：公開 URL
    - `oauth_redirect_uri`：OAuth クライアントに登録するリダイレクト URI
+   - `custom_domain_dns_records`：独自ドメインの DNS に登録するレコード。`custom_domain` が null のあいだは空のリスト（「独自ドメインの割り当て」）
 
 この後、「初回のデプロイ（手元から）」でアプリのイメージを載せる。
 
@@ -331,6 +335,79 @@ curl -sS -w '\nstatus=%{http_code}\n' "${BASE_URL}/" | grep -oE 'property="og:ur
 
 2 と 3 の転送先に、仮の値（`https://example.com` など）のホストが出ているときは、`app_origin` を直していない。`llm_model` などモデルの設定を変えたときは、これに加えて、管理画面か来館者画面でチャットを 1 回試す。
 
+## 独自ドメインの割り当て
+
+Cloud Run のドメインマッピングで、独自ドメイン（例: `app.example.com`）をサービスに割り当てる。`domain_mapping.tf` が、変数 `custom_domain` を書いたときだけ作る（null なら作らない）。この節の手順は、公式文書と、Terraform の Google プロバイダー 8.12.0 のソースから書いたもの。手順 1（所有の確認）は、実際に通った方法で、それ以外は手元では実行して確かめていない。
+
+先に知っておくこと。
+
+- ドメインマッピングはプレビューの機能で、公式は遅延の問題があるとして、本番には勧めていない。対応リージョンも限られる（`asia-northeast1` は含まれる。`region` を変えたときは、公式の一覧で確かめる）。ドメイン名は 64 文字まで。
+- 前提は、「app_origin の決め方」の流れで、`app_origin` が `run.app` の URL になっていること。割り当てを作っても `app_origin` は変わらず、新しいドメインで動くことを確かめてから直す。
+- 既定の `run.app` の URL は閉じない。ウォームアップの Cloud Scheduler（`scheduler.tf`）がこの URL を使っている。
+
+手順：
+
+1. 親ドメインの所有を、`terraform apply` を実行する Google アカウントで確認済みにする。`app.example.com` を割り当てるなら、親の `example.com` の所有を確認する。Terraform は `gcloud auth application-default login` のアカウントで動く（初回の手順 1）ので、このアカウントで Search Console にログインして確認する。`gcloud domains verify` と `gcloud domains list-user-verified` は使わない（使っていない App Engine Admin API の有効化を求められて失敗することがある）。
+   1. Search Console（`https://search.google.com/search-console`）で、プロパティを追加する。種類は「ドメイン」を選び、親ドメイン（`example.com`）を入れる。
+   2. 表示された TXT レコードを、DNS に登録する。DNS が Cloudflare のときは、Search Console から Cloudflare への連携を許可すると、TXT レコードが自動で足される。
+   3. Search Console で「確認」を押し、確認済みになったことを見る。
+
+   この TXT レコードは、消すと確認が外れるので、残しておく。確認済みになっていないと、手順 4 の apply が、所有の確認のエラーで止まる見込み。
+2. `terraform.tfvars` に `custom_domain` を書く。`app_origin` は、まだ変えない。
+
+   ```hcl
+   custom_domain = "<CUSTOM_DOMAIN>"
+   ```
+
+   書式は、`https://`・パス・ポート・末尾のドット・空白・大文字を含まないホスト名（`variables.tf` の検証で確かめる）。
+3. `terraform plan` で、リソースの差分が追加 1 件（`google_cloud_run_domain_mapping.custom[0]`）だけであることを確かめる（出力 `custom_domain_dns_records` の変更も出るが、リソースの差分ではない）。ほかに差分があるとき（特に、割り当ての作り直しや、既存の資源の変更）は、適用しない。割り当ての項目は、変えると作り直しになる。
+
+   ```sh
+   terraform plan
+   ```
+
+4. 適用する。
+
+   ```sh
+   terraform apply
+   ```
+
+   `apply` は、証明書の発行や DNS の反映を待たずに返る。プロバイダーのソースでは、状態が「証明書の発行待ち」（Ready が Unknown で、理由が `CertificatePending`）なら成功として扱う。それ以外は最大 20 分、状態を見て待ち、Ready が False ならエラーにする。
+5. 出力の DNS レコードを、DNS に登録する。
+
+   ```sh
+   terraform output custom_domain_dns_records
+   ```
+
+   - サブドメイン（`app.example.com` など）：`CNAME` が 1 件になる見込み（手元では確かめていない）。`name` は親ドメインからの相対名（`app`）で、DNS の管理画面にはそのまま入れる。
+   - 親ドメインそのもの（`example.com`）：`A` と `AAAA` が複数件になる見込み。`name` の書き方（`@` や空欄など）は、DNS の事業者ごとに違うので、管理画面の案内に従う。
+   - 出力が空のリストのときは、割り当ての状態がまだ取れていないか、失敗している。まず `gcloud beta run domain-mappings describe --domain <CUSTOM_DOMAIN> --region <リージョン>` で、`conditions` の理由（`reason`）とメッセージ（`message`）を見て、失敗していないことを確かめる。失敗していなければ、少し待って `terraform apply -refresh-only` で状態を読み直し、出力を見直す（`resourceRecords` も describe で見られる）。
+   - Cloudflare を使うなら、プロキシを無効にした「DNS のみ」で登録する。プロキシを有効にすると、証明書の発行に失敗することがある。公式は、CDN が検証のリクエストを横取りすることがあるとして、Cloudflare では SSL/TLS の「Edge Certificates」の「Always Use HTTPS」を切るように書いている。
+   - CAA レコードを使っているドメインは、`pki.goog` と `letsencrypt.org` の両方を許可する。
+6. 証明書の発行を待つ。通常は約 15 分、最大 24 時間かかる（公式の説明）。発行されたら、新しいドメインで `/api/health` が 200 を返すことを確かめる。
+
+   ```sh
+   curl -sS -o /dev/null -w '%{http_code}\n' https://<CUSTOM_DOMAIN>/api/health
+   ```
+
+   `app_origin` を直すまでは、「apply の後の確認」の 2・3・5 の転送先や `og:url` は、元の `app_origin` のままになる。ここで見るのは `/api/health` だけでよい。
+7. OAuth クライアントの承認済みのリダイレクト URI に、`https://<CUSTOM_DOMAIN>/auth/callback` を足す。元のリダイレクト URI は残す（戻すときに使う）。Google の説明では、変更が効くまでに 5 分から数時間かかる。効くまで、手順 8 に進まない。
+8. `terraform.tfvars` の `app_origin` を `https://<CUSTOM_DOMAIN>` に直す。`terraform plan` で、リソースの差分が Cloud Run サービスの環境変数 `APP_ORIGIN` だけであること（出力 `oauth_redirect_uri` の変更も出る）を確かめてから、適用する。反映の前に切り替えると、ログインが `redirect_uri_mismatch` で失敗することがある。失敗したら、待ってからやり直すか、`app_origin` を戻して適用する。
+
+   ```sh
+   terraform plan
+   terraform apply
+   ```
+
+9. 「apply の後の確認」を、`BASE_URL=https://<CUSTOM_DOMAIN>` で行う。
+
+戻し方：
+
+- `app_origin` を元の値に戻して `terraform apply` する。元のリダイレクト URI を残しているので、管理画面のログインは、そのまま通る。
+- 割り当てそのものは、残しておいてよい。外すときは、`custom_domain` の行を消して（または `null` にして）`terraform plan` し、割り当ての削除 1 件だけであることを確かめてから適用する。そのあと、DNS に登録したレコードも消す。
+
+`plan` で、書いていない注釈（annotations）の差分が出たときは、適用せずに内容を確かめる。この資源の注釈は、設定に書いたものだけを Terraform が管理する作りなので、書かなければ差分は出ない見込み（手元では確かめていない）。
+
 ## GitHub Actions の設定
 
 デプロイを GitHub Actions で行う場合の設定。手元からデプロイするなら、この節は読み飛ばしてよい。
@@ -452,4 +529,4 @@ Terraform の外にあるもの（`destroy` では消えない。手で消す）
 - OAuth クライアント：Google Cloud コンソールの「Google Auth Platform」のクライアントの一覧から削除する。同意画面の設定は、プロジェクトに残る。
 - シークレットの値の控え：手元に控えた OAuth クライアントシークレットなどがあれば、消す。
 - GitHub Actions の variables（登録した場合）：リポジトリの設定から消す。
-- Terraform で作っていないもの：独自ドメインの設定など、手で足したものは、`destroy` の対象に入らない。
+- Terraform で作っていないもの：独自ドメインの DNS レコード、Search Console の所有確認、OAuth クライアントに足したリダイレクト URI は、手で足したものなので `destroy` の対象に入らない。DNS レコードは不要なら消す（割り当て自体は `custom_domain` を書いていれば `destroy` で消える）。

@@ -17,6 +17,7 @@ import DemoPhone from '@/components/landing/DemoPhone';
 import DemoQr from '@/components/landing/DemoQr';
 import { DEMO_FACILITY, DEMO_SCREEN_READER_TEXT } from '@/components/landing/demoScript';
 import { demoAnchorHref, demoAnchorQrUrl } from '@/components/landing/landingConfig';
+import { FOREIGN_LANGUAGE_FEATURES } from '@/components/landing/foreignLanguage';
 import { ogImage } from '@/components/landing/landingImages';
 import { readLandingAppOrigin } from '@/components/landing/landingOrigin';
 import { OPS_FEATURES, OPS_HEADING, OPS_LEAD, OPS_NOTE } from '@/components/landing/opsFeatures';
@@ -53,6 +54,8 @@ const FEATURES = [
     body: '登録した案内文をもとに答え、出典も示します。',
     accent: 'bg-brand-green',
   },
+  // 外国語の 2 枚（画面の言語と、チャットの答えの言語）。2 列で余らないよう、4 枚に足して 6 枚にする
+  ...FOREIGN_LANGUAGE_FEATURES,
 ] as const;
 
 // 施設の方へ：用意するものの流れ

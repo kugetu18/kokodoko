@@ -7,7 +7,7 @@
  *  - 未対応ブラウザでは isSupported=false → SearchBar 側でマイクボタンを描かない
  *  - start(): 録音開始（既に動いていたら一旦 abort してやり直す）
  *  - stop(): 録音停止依頼（確定結果が onresult → onend で届くのを待つ）
- *  - 言語は ja-JP 固定（UI は日本語のみ）
+ *  - 言語は呼び出し側が渡す（来館者画面では画面の言語に合わせる）。録音中に言語が変わっても、その録音は始めたときの言語のまま
  *
  * 注意:
  *  - SpeechRecognition の型は lib.dom.d.ts に含まれないため最小限の宣言をここに置く。
@@ -74,7 +74,7 @@ export interface UseVoiceInputResult {
 interface Options {
   // 認識結果（最終文）を 1 回分受け取るコールバック
   onResult: (transcript: string) => void;
-  // 認識言語。デフォルト ja-JP
+  // 認識言語（BCP 47。ja-JP、en-US など）。デフォルト ja-JP
   lang?: string;
 }
 

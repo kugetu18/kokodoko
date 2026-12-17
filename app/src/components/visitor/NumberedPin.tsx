@@ -22,6 +22,7 @@
  * 内側のラッパー div で当てる（外側で translate と scale を合成すると競合する）。
  */
 import type { PointerEvent as ReactPointerEvent } from 'react';
+import { useVisitorText } from './i18n/visitorTextContext';
 
 const PIN_WIDTH = 28;
 const PIN_HEIGHT = 38;
@@ -59,6 +60,7 @@ export default function NumberedPin({
   highlighted,
   onSelect,
 }: Props) {
+  const text = useVisitorText();
   // 二桁以上はフォントを少し縮めて中央に収める
   const fontSize = number >= 10 ? 8 : 10;
   return (
@@ -140,7 +142,7 @@ export default function NumberedPin({
             // 親 useMapGesture のパン開始と干渉しないよう pointerdown はここで止める
             onPointerDown={(e: ReactPointerEvent) => e.stopPropagation()}
             onClick={onSelect}
-            aria-label={`${number}. ${label}（タップで詳細）`}
+            aria-label={text.pinDetailLabel(number, label)}
             className="absolute pointer-events-auto cursor-pointer rounded-full focus:outline-none"
             style={{
               left: PIN_WIDTH / 2,
@@ -155,7 +157,11 @@ export default function NumberedPin({
           />
         )}
         {showLabel && (
-          <span className="absolute left-1/2 top-full mt-1 -translate-x-1/2 px-1 py-0.5 bg-white/90 border border-gray-200 rounded text-[10px] text-gray-800 whitespace-nowrap shadow-sm font-semibold pointer-events-none">
+          // スポット名は登録した文字なので、日本語のまま
+          <span
+            lang="ja"
+            className="absolute left-1/2 top-full mt-1 -translate-x-1/2 px-1 py-0.5 bg-white/90 border border-gray-200 rounded text-[10px] text-gray-800 whitespace-nowrap shadow-sm font-semibold pointer-events-none"
+          >
             {label}
           </span>
         )}

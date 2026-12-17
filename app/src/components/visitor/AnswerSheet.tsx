@@ -20,6 +20,7 @@
 import type { ReactNode } from 'react';
 import { SNAP_HEIGHT_VH, type UseBottomSheetResult } from './hooks/useBottomSheet';
 import { useReducedMotion } from './hooks/useReducedMotion';
+import { useVisitorText } from './i18n/visitorTextContext';
 
 // peek 時に中身下端をフェードさせるマスク。「下に続きがある」と視覚的に伝える。
 const PEEK_FADE_MASK = 'linear-gradient(to bottom, #000 72%, transparent 100%)';
@@ -35,6 +36,7 @@ interface Props {
 
 export default function AnswerSheet({ controller, children, disabled }: Props) {
   const { state, isDragging, draggingHeightPx, handleProps, stepOpen, stepClose } = controller;
+  const text = useVisitorText();
   // モーション低減時はシートの高さトランジション（大きい要素の移動）を抑制する
   const reduced = useReducedMotion();
 
@@ -76,7 +78,7 @@ export default function AnswerSheet({ controller, children, disabled }: Props) {
           {...(disabled ? {} : handleProps)}
           role="separator"
           aria-orientation="horizontal"
-          aria-label="ボトムシートのドラッグハンドル"
+          aria-label={text.sheetHandleLabel}
           style={{ touchAction: 'none', cursor: disabled ? 'default' : 'grab' }}
         >
           <span className="block h-1.5 w-12 rounded-full bg-gray-300" />
@@ -89,13 +91,13 @@ export default function AnswerSheet({ controller, children, disabled }: Props) {
               direction="up"
               onClick={stepOpen}
               disabled={state === 'expanded'}
-              label="シートを開く"
+              label={text.openSheetLabel}
             />
             <SheetToggleButton
               direction="down"
               onClick={stepClose}
               disabled={state === 'hidden'}
-              label="シートを最小化"
+              label={text.minimizeSheetLabel}
             />
           </div>
         )}
@@ -165,8 +167,9 @@ function SheetToggleButton({
  * peek 状態でも視認できるよう、上部に行高さ程度の帯を 3 本だけ並べる。
  */
 export function AnswerSkeleton() {
+  const text = useVisitorText();
   return (
-    <div className="space-y-3" aria-busy="true" aria-label="応答を生成中">
+    <div className="space-y-3" aria-busy="true" aria-label={text.generatingLabel}>
       <div className="h-4 w-32 rounded animate-shimmer" />
       <div className="h-3 w-full rounded animate-shimmer" />
       <div className="h-3 w-5/6 rounded animate-shimmer" />

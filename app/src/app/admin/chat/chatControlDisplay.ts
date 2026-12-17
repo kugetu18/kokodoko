@@ -37,9 +37,8 @@ export interface ChatControlDisplay {
   usage: string;
   /** 今日の日付（日本時間）。 */
   today: string;
-  /** 最後にオンにした時刻・最後に切り替えた時刻。 */
-  enabledAt: string;
-  updatedAt: string;
+  /** 最後の操作（例：「2026/12/18 10:00 にオンにしました」）。操作の記録が無ければ記号。 */
+  lastAction: string;
 }
 
 /** 時刻を日本時間の文字列にする。無ければ記号。 */
@@ -50,6 +49,18 @@ export function formatJstDateTime(ms: number | null): string {
 /** オンにするボタンに書く長さ（例：「3 時間」）。期限の長さの定数から作り、定数と表示がずれないようにする。 */
 export function enableDurationLabel(): string {
   return `${CHAT_ENABLE_DURATION_MS / HOUR_MS} 時間`;
+}
+
+/**
+ * 最後の操作を一文にする。
+ * オンにすると enabledAt と updatedAt に同じ時刻が入り、手動でオフにすると updatedAt だけが新しくなる。
+ * 期限による自動オフでは、どちらも変わらない（なので期限切れの後は、最後にオンにした操作が出る）。
+ * よって updatedAt が enabledAt と同じならオン、違えば（enabledAt が無い場合も含め）オフの操作とみなす。
+ */
+function describeLastAction(enabledAt: number | null, updatedAt: number | null): string {
+  if (updatedAt === null) return NO_VALUE;
+  const verb = updatedAt === enabledAt ? 'オンにしました' : 'オフにしました';
+  return `${formatJstDateTime(updatedAt)} に${verb}`;
 }
 
 /** オフのときの理由の説明。どの理由でも、来館者のチャットはオフとして扱われる。 */
@@ -86,8 +97,7 @@ export function describeChatControl(view: ChatControlView): ChatControlDisplay {
     detail,
     usage,
     today: view.today,
-    enabledAt: formatJstDateTime(view.enabledAt),
-    updatedAt: formatJstDateTime(view.updatedAt),
+    lastAction: describeLastAction(view.enabledAt, view.updatedAt),
   };
 }
 

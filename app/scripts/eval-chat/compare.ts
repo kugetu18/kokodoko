@@ -1,7 +1,19 @@
 // 複数の run.json の横並び（行が指標、列が run）。合否や採用の判定はしない。
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { COST_LABELS, COST_NOTES, RUN_JSON_SCHEMA_VERSION, fmtCostPair, fmtLatency, fmtRatio, fmtTokens, fmtTotalUsd, type RunJson } from './report';
+import {
+  COST_LABELS,
+  COST_NOTES,
+  FOREIGN_METRIC_ROWS,
+  RUN_JSON_SCHEMA_VERSION,
+  fmtCostPair,
+  fmtForeign,
+  fmtLatency,
+  fmtRatio,
+  fmtTokens,
+  fmtTotalUsd,
+  type RunJson,
+} from './report';
 
 export interface LoadedRun {
   dir: string;
@@ -108,6 +120,7 @@ export function buildCompareMarkdown(loaded: readonly LoadedRun[], options: { ge
     row('該当なしの正答率', (r) => fmtRatio(r.metrics.noneCorrect)),
     row('refusal（チャット。sensitive / その他）', (r) => `${r.metrics.refusals.chats}（${r.metrics.refusals.sensitiveChats} / ${r.metrics.refusals.otherChats}）`),
     row('HTTP 200 以外', (r) => String(r.metrics.httpErrors)),
+    ...FOREIGN_METRIC_ROWS.map(([label, key]) => row(label, (r) => fmtForeign(r.metrics, key))),
     row('遅延 chat p50 / p95（ms）', (r) => fmtLatency(r.latency.chat)),
     row('遅延 Stage1 p50 / p95（ms）', (r) => fmtLatency(r.latency.stage1)),
     row('遅延 Stage2 p50 / p95（ms）', (r) => fmtLatency(r.latency.stage2)),

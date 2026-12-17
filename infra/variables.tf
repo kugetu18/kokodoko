@@ -115,3 +115,20 @@ variable "admin_allowed_emails" {
     error_message = "admin_allowed_emails の各要素はメールアドレスの形で指定してください（カンマと空白は使えません）。"
   }
 }
+
+variable "custom_domain" {
+  description = "Cloud Run のサービスに割り当てる独自ドメイン（例: `app.example.com`）。null なら割り当てを作らない。`https://`・パス・末尾のドット・空白・大文字は付けない。親ドメインの所有を、apply を実行する Google アカウントで Search Console に確認済みであること。割り当てを作るだけでは `app_origin` は変わらない。"
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.custom_domain == null ? true : can(regex("^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$", var.custom_domain))
+    error_message = "custom_domain は `app.example.com` の形のホスト名で指定してください（`https://`・パス・ポート・末尾のドット・空白・大文字は使えません。ドットで区切った 2 つ以上の名前が要ります）。"
+  }
+
+  validation {
+    condition     = var.custom_domain == null ? true : length(var.custom_domain) <= 64
+    error_message = "custom_domain は 64 文字以内で指定してください（Cloud Run のドメインマッピングの上限）。"
+  }
+}

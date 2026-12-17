@@ -96,6 +96,8 @@ import {
   collectLabels,
   toHydratedSpot,
 } from '@/lib/chat/prompts';
+import { detectQuestionLanguage } from '@/lib/chat/questionLanguage';
+import { resolveSpotMarkers, spotMentionsFromMarkers, usesSpotMarkers } from '@/lib/chat/spotMarkers';
 import type { TokenPrices } from '@/lib/chat/types';
 import { estimateCostJpy, summarizeUsage } from '@/lib/chat/usage';
 
@@ -352,13 +354,17 @@ async function handleChat(
     }
 
     // ---- Stage2: 回答生成 ----
-    const stage2Instruction = buildStage2Instruction(area, anchor);
+    // 日本語以外と判定した質問では、候補スポットの名前を目印で書かせ、答えの目印を登録名に置き換える
+    // （AI に日本語の登録名を書かせると、字体を変えたり一部を訳したりして名前が崩れるため）。
+    const questionLanguage = detectQuestionLanguage(trimmedMessage);
+    const spotMarkers = usesSpotMarkers(questionLanguage);
+    const stage2Instruction = buildStage2Instruction(area, anchor, { spotMarkers });
     // Stage2 は min(STAGE2_TIMEOUT_MS, 期限までの残り)で打ち切る（残りが少なければ呼ばずに時間切れ）。
     const stage2Result = await timer.measure('stage2', async () =>
       llm
         .generate({
           systemInstruction: stage2Instruction,
-          prompt: buildStage2UserText(hydratedSpots, knowledgeBlocks, needsKnowledge, trimmedMessage),
+          prompt: buildStage2UserText(hydratedSpots, knowledgeBlocks, needsKnowledge, trimmedMessage, questionLanguage),
           output: { format: 'json', schema: STAGE2_SCHEMA },
           temperature: 0.3,
           maxOutputTokens: MAX_STAGE2_OUTPUT_TOKENS,
@@ -386,8 +392,18 @@ async function handleChat(
         rawText: rawStage2.slice(0, 400),
       });
     }
-    const answerText = parsedStage2?.text ?? '';
+    // AI が返した生の spots（ログ用）。
     const aiSpots = parsedStage2?.spots ?? [];
+    // 来館者に見せる文と、ピンの元になるスポットの並び。目印を使う質問では、文の目印を登録名に置き換え、
+    // ピンの並びを文に出た目印の順で作る（文の名前と画面のピンを食い違わせないため）。
+    // ログ・該当なしの判定・応答のすべてで、この置き換えた後の文を使う。
+    let answerText = parsedStage2?.text ?? '';
+    let pinMentions = aiSpots;
+    if (spotMarkers) {
+      const resolved = resolveSpotMarkers(answerText, hydratedSpots.map((s) => s.name));
+      answerText = resolved.text;
+      pinMentions = spotMentionsFromMarkers(resolved, hydratedSpots, aiSpots, (id) => spotById.get(id)?.name);
+    }
 
     if (!answerText) {
       throw new Error('応答の生成に失敗しました(空応答)');
@@ -395,7 +411,7 @@ async function handleChat(
 
     // ---- ピン整合性フィルタ + fallbackSpotId 分離 ----
     // fallbackSpotId のスポットでも、Stage1 が選び、回答が該当なしの文でなければ通常ピンとして残す。
-    const checkedIds = filterValidSpotIds(aiSpots, validSpotIds, area.fallbackSpotId);
+    const checkedIds = filterValidSpotIds(pinMentions, validSpotIds, area.fallbackSpotId);
     const split = splitFallbackFromSpotIds(checkedIds, area.fallbackSpotId, {
       stage1SpotIds: selectedSpotIds,
       answerText,

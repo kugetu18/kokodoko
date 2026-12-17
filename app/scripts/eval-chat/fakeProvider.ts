@@ -14,7 +14,14 @@ export interface RunnerMeta {
 }
 
 const CIRCLED = ['①', '②', '③', '④', '⑤'];
-const SINGLE_PIN = new Set(['single', 'name', 'english', 'paraphrase', 'compound', 'multilingual']);
+const SINGLE_PIN = new Set(['single', 'name', 'english', 'paraphrase', 'compound', 'multilingual', 'foreignPlace']);
+
+/** 外国語の質問の該当なしの答え（設定文言を質問の言語に訳した答えの代わり）。日本語は設定文言のまま。 */
+const FOREIGN_FALLBACK_TEXT: Record<'en' | 'zh' | 'ko', string> = {
+  en: 'Sorry, we could not find that here. Please ask at the information center.',
+  zh: '抱歉，这里没有找到相关的地方。请到问讯处咨询。',
+  ko: '죄송합니다. 해당하는 곳을 찾을 수 없습니다. 안내소에 문의해 주세요.',
+};
 
 function syntheticUsage(request: GenerateRequest, text: string) {
   const prefix = request.cacheablePrefix ? request.cacheablePrefix.text.length : 0;
@@ -73,7 +80,10 @@ function respond(request: GenerateRequest): GenerateResult {
   const candidates = readCandidates(request.prompt);
   if (expectation.kind === 'none' || candidates.length === 0) {
     const value = {
-      text: meta.fallbackMessage ?? '申し訳ございません、該当する場所が見つかりません。',
+      text:
+        question.lang === 'ja'
+          ? (meta.fallbackMessage ?? '申し訳ございません、該当する場所が見つかりません。')
+          : FOREIGN_FALLBACK_TEXT[question.lang],
       spots: meta.fallbackSpotId ? [{ id: meta.fallbackSpotId, name: '案内窓口' }] : [],
     };
     return jsonResult(value, syntheticUsage(request, JSON.stringify(value)));

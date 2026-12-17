@@ -15,7 +15,7 @@ import { createOracleFakeProvider } from './fakeProvider';
 import { estimateCallCostUsd, resolvePrice } from './prices';
 import type { RateLimiter } from './rateLimiter';
 import { stageOf, type RecordedCall } from './recordingProvider';
-import { RUN_JSON_SCHEMA_VERSION, writeCompareReport, writeRunReport, type RunJson } from './report';
+import { RUN_JSON_SCHEMA_VERSION, buildSummaryMarkdown, writeCompareReport, writeRunReport, type RunJson } from './report';
 import { readRunConfig } from './runConfig';
 import { MAX_ATTEMPTS, isRetryableCall, runEval } from './runner';
 import type * as ChatRoute from '@/app/api/chat/route';
@@ -311,6 +311,59 @@ describe('runEval（偽の provider、--limit 3 --runs 1 相当）', () => {
     expect(selected).toEqual([expect.objectContaining({ provider: 'anthropic', model: 'claude-haiku-5-5', effort: 'none' })]);
     expect(result.records[0]).toMatchObject({ status: 200 });
     expect(result.aggregate.metrics.schemaStop).toEqual({ num: 2, den: 2, rate: 1 });
+  });
+});
+
+// 外国語の該当なしの記録と答えの言語を測る 30 問を、名前を挙げて流す（費用のかからない偽の provider）
+describe('runEval: 外国語の該当なし・案内所の 30 問', () => {
+  it('名前を挙げて limit 30 ならその 30 問だけを流し、外国語の指標を出す', async () => {
+    const c = config(
+      { LLM_PROVIDER: 'gemini', LLM_MODEL: 'gemini-3.5-flash-lite', EVAL_FAKE_PROVIDER: '1', EVAL_LIMIT: '30', EVAL_INCLUDE_ALL: 'foreignNone,foreignPlace' },
+      40,
+    );
+    const result = await runEval(c, { env: {} });
+    expect(result.selected).toHaveLength(30);
+    expect(new Set(result.selected.map((q) => q.category))).toEqual(new Set(['foreignNone', 'foreignPlace']));
+    expect(result.questionCount).toBe(354);
+    expect(result.records.every((r) => r.status === 200)).toBe(true);
+    const m = result.aggregate.metrics;
+    expect(m.schemaStop).toEqual({ num: 60, den: 60, rate: 1 });
+    expect(m.foreign).toMatchObject({
+      chats: 30,
+      noneRecorded: { num: 24, den: 24 },
+      noneRecordedInfoDesk: { num: 12, den: 12 },
+      placeKept: { num: 6, den: 6 },
+      placePinnedFallback: { num: 6, den: 6 },
+      langMatch: { num: 30, den: 30 },
+      fallbackCopied: { num: 0, den: 24 },
+      namesVerbatim: { num: 6, den: 6 },
+      fallbackResidue: { num: 0, den: 24 },
+      parenEnglish: { num: 0, den: 20 },
+    });
+    expect(result.aggregate.failures).toEqual([]);
+
+    const written = writeRunReport(c.outDir, result);
+    const summary = readFileSync(written.summaryMd, 'utf8');
+    expect(summary).toContain('## 外国語の質問（30 チャット）');
+    expect(summary).toContain('| 外国語の該当なしが、該当なしと記録される形になった率 | 100.0%（24/24） |');
+    const run = JSON.parse(readFileSync(written.runJson, 'utf8')) as RunJson;
+    expect(run.config.includeAll).toEqual(['foreignNone', 'foreignPlace']);
+
+    // 外国語の指標の無い古い run.json と並べても、比較は作れる（その列は「—」）
+    const old = structuredClone(run);
+    delete old.metrics.foreign;
+    const md = buildCompareMarkdown([{ dir: 'old', run: old }, loadRun(written.dir)]);
+    expect(md).toContain('| 外国語の該当なしが、該当なしと記録される形になった率 | —（この版の run.json に無い） | 100.0%（24/24） |');
+    const oldSummary = buildSummaryMarkdown(old);
+    expect(oldSummary).toContain('## 外国語の質問（0 チャット）');
+    expect(oldSummary).toContain('| 外国語で案内所を聞いた答えが、通常のピンのまま残った率 | —（この版の run.json に無い） |');
+  });
+
+  it('名前を挙げない run の問題セットのハッシュと問数は、足す前と同じ（324 問から）', async () => {
+    const c = config({ LLM_PROVIDER: 'gemini', LLM_MODEL: 'gemini-3.5-flash-lite', EVAL_FAKE_PROVIDER: '1' }, 41);
+    const result = await runEval(c, { env: {} });
+    expect(result.questionCount).toBe(324);
+    expect(result.questionsHash).toBe('4f197027b3f19634527a093467e27d4df09d628973840852703e01973ccba458');
   });
 });
 

@@ -16,6 +16,7 @@
  */
 import { useEffect, useRef } from 'react';
 import { prefersReducedMotion } from './hooks/useReducedMotion';
+import { useVisitorText } from './i18n/visitorTextContext';
 
 interface Props {
   number: number;
@@ -28,6 +29,7 @@ interface Props {
 
 export default function SpotChip({ number, label, hasDetail, highlighted, onSelect }: Props) {
   const ref = useRef<HTMLButtonElement>(null);
+  const text = useVisitorText();
 
   // ハイライト発火（= ピンタップ）時に自身を可視領域までスクロール。
   // ボトムシート内のチップ列が横スクロールでも縦スクロールでも追従できるよう block/inline 両方指定。
@@ -56,7 +58,7 @@ export default function SpotChip({ number, label, hasDetail, highlighted, onSele
       className={`inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full border border-orange-200 bg-white text-xs font-medium text-gray-800 shadow-sm hover:bg-orange-50 active:scale-95 focus:outline-none focus:ring-2 focus:ring-orange-400 transition-[transform,background-color,box-shadow] ${
         highlighted ? 'animate-chip-highlight' : ''
       }`}
-      aria-label={hasDetail ? `${number}. ${label}（詳細あり）` : `${number}. ${label}`}
+      aria-label={text.spotChipLabel(number, label, Boolean(hasDetail))}
     >
       <span
         className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-brand-orange text-brand-green text-[10px] font-bold leading-none"
@@ -64,7 +66,10 @@ export default function SpotChip({ number, label, hasDetail, highlighted, onSele
       >
         {number}
       </span>
-      <span className="truncate max-w-[12rem]">{label}</span>
+      {/* スポット名は登録した文字なので、日本語のまま */}
+      <span className="truncate max-w-[12rem]" lang="ja">
+        {label}
+      </span>
       {hasDetail && (
         // 詳細カードを開けるスポットの予告マーカー。NumberedPin の右上 ⓘ サブバッジと同じ濃い緑の地に白
         <span

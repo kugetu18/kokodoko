@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __setBlobStoreForTest } from '@/lib/blob';
@@ -27,8 +28,9 @@ import {
   type FakeLlmOptions,
   type FakeLlmResponse,
 } from '@/lib/llm/fake';
-import type { GenerateResult } from '@/lib/llm/types';
+import type { GenerateRequest, GenerateResult } from '@/lib/llm/types';
 import { NO_PIN_FIELD } from '@/lib/ops/cloudLoggingParse';
+import { detectQuestionLanguage } from '@/lib/chat/questionLanguage';
 import { __setKnowledgeSearchForTest } from '@/lib/search';
 import { createMemoryKnowledgeSearch, type MemoryKnowledgeSeed } from '@/lib/search/memory';
 import type { AnchorPoint, Area, KnowledgeDoc, Spot } from '@/lib/types';
@@ -886,6 +888,164 @@ describe('POST /api/chat: Stage1 → Stage2', () => {
       checkedSpotIds: ['s1'],
       fallbackSpotIdUsed: null,
     });
+  });
+});
+
+// 日本語以外と判定した質問では、Stage2 に候補の名前を目印で書かせ、答えの目印を登録名に置き換える
+describe('POST /api/chat: 外国語の質問の目印', () => {
+  it('外国語の質問は目印の指示と入力で Stage2 を呼び、応答とログの文は目印を登録名に置き換えた文', async () => {
+    const { llm } = setup({
+      respond: [
+        stage1(['s1', 's2']),
+        stage2('① [[1]] (restroom) and ② [[2]] (cafe). [[9]] is closed.', [
+          { id: 's1', name: '[[1]]' },
+          { id: 's2', name: '[[2]]' },
+        ]),
+      ],
+    });
+    const res = await post({ message: 'Where is the restroom?', areaId: 'a1' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { text: string; spotIds: string[] };
+    expect(body.text).toBe('① トイレ (restroom) and ② カフェ (cafe). is closed.');
+    expect(body.spotIds).toEqual(['s1', 's2']);
+
+    const [, req2] = llm.calls;
+    const hydrated = [toHydratedSpot(A1_SPOTS[0], undefined), toHydratedSpot(A1_SPOTS[1], undefined)];
+    expect(req2.systemInstruction).toBe(buildStage2Instruction(A1_AREA, undefined, { spotMarkers: true }));
+    expect(req2.prompt).toBe(buildStage2UserText(hydrated, [], false, 'Where is the restroom?', 'en'));
+    expect(req2.prompt).toContain('"mark":"[[1]]"');
+    // ログの文も、来館者に見せた文と同じ
+    expect(logOf('chat.answer_generated')).toMatchObject({ textPreview: body.text });
+  });
+
+  it('日本語の質問と判定できない質問は、目印を使わず、答えの文も置き換えない', async () => {
+    for (const message of ['トイレはどこ？', '授乳室']) {
+      const { llm } = setup({ respond: [stage1(['s1']), stage2('[[1]] はこちら', [{ id: 's1', name: 'トイレ' }])] });
+      const res = await post({ message, areaId: 'a1' });
+      const body = (await res.json()) as { text: string };
+      expect(body.text).toBe('[[1]] はこちら');
+      const [, req2] = llm.calls;
+      expect(req2.systemInstruction).toBe(buildStage2Instruction(A1_AREA, undefined));
+      expect(req2.prompt).not.toContain('"mark"');
+    }
+  });
+
+  // 画面のピンの番号は spotIds の順（① ② …）なので、文に出た目印の順でピンを並べる
+  async function askForeign(respond: FakeLlmOptions['respond'], data?: MemorySeed) {
+    setup({ respond, ...(data ? { data } : {}) });
+    const res = await post({ message: 'Where is the restroom?', areaId: 'a1' });
+    expect(res.status).toBe(200);
+    return (await res.json()) as { text: string; spotIds: string[]; fallbackSpotId?: string };
+  }
+
+  it('ピンは文に最初に出た目印の順。AI の spots の順と違っても文に合わせ、ログの checkedSpotIds も同じ', async () => {
+    const body = await askForeign([
+      stage1(['s1', 's2']),
+      stage2('① [[2]] (cafe) and ② [[1]] (restroom). [[2]] again.', [
+        { id: 's1', name: 'トイレ' },
+        { id: 's2', name: 'カフェ' },
+      ]),
+    ]);
+    expect(body.text).toBe('① カフェ (cafe) and ② トイレ (restroom). カフェ again.');
+    expect(body.spotIds).toEqual(['s2', 's1']);
+    const log = logOf('chat.answer_generated');
+    expect(log).toMatchObject({ checkedSpotIds: ['s2', 's1'] });
+    // aiSpots は AI が返した生の値のまま
+    expect(log.aiSpots).toEqual([
+      { id: 's1', name: 'トイレ' },
+      { id: 's2', name: 'カフェ' },
+    ]);
+  });
+
+  it('spots に無いスポットも目印で出ればピンにし、spots=[] でも目印からピンを作る', async () => {
+    const body = await askForeign([stage1(['s1', 's2']), stage2('[[2]] (cafe) is open.', [])]);
+    expect(body.spotIds).toEqual(['s2']);
+  });
+
+  it('spots にだけある id は、登録名が文にそのまま出たときだけ後ろに足す', async () => {
+    const shown = await askForeign([
+      stage1(['s1']),
+      stage2('① [[1]] (restroom). カフェ is also near.', [{ id: 's2', name: 'cafe' }]),
+    ]);
+    expect(shown.spotIds).toEqual(['s1', 's2']);
+    const hidden = await askForeign([stage1(['s1']), stage2('① [[1]] (restroom).', [{ id: 's2', name: 'cafe' }])]);
+    expect(hidden.spotIds).toEqual(['s1']);
+  });
+
+  it('有効な目印が無い答え（候補に無い番号だけ・名前を直接書いた答え）は、今までどおり AI の spots を使う', async () => {
+    const body = await askForeign([stage1(['s1']), stage2('Go to [[5]] or トイレ.', [{ id: 's1', name: 'トイレ' }])]);
+    expect(body).toMatchObject({ text: 'Go to or トイレ.', spotIds: ['s1'] });
+  });
+
+  it('fallbackSpotId のスポットが目印で出たら、今までどおり Stage1 と設定文言で通常のピンか該当なしのピンに分ける', async () => {
+    // Stage1 が選び、設定文言でない答え → 通常のピン
+    const asPlace = await askForeign([stage1(['fb']), stage2('Please visit [[1]] (information desk).', [])]);
+    expect(asPlace.spotIds).toEqual(['fb']);
+    expect(asPlace.fallbackSpotId).toBeUndefined();
+    // 設定文言で答えた → 該当なしのピン
+    const gateArea = area('a1', { fallbackSpotId: 'fb', fallbackMessage: '案内所へどうぞ' });
+    const asFallback = await askForeign([stage1(['fb']), stage2('案内所へどうぞ ([[1]])', [])], {
+      ...defaultData(),
+      areas: [gateArea],
+    });
+    expect(asFallback).toMatchObject({ text: '案内所へどうぞ (案内所)', spotIds: [], fallbackSpotId: 'fb' });
+  });
+
+  it('日本語の質問では、文に目印があっても spots の動きは変わらない（AI の spots のまま）', async () => {
+    setup({ respond: [stage1(['s1', 's2']), stage2('① [[2]] と ② [[1]]', [{ id: 's1', name: 'トイレ' }])] });
+    const res = await post({ message: 'トイレはどこ？', areaId: 'a1' });
+    const body = (await res.json()) as { text: string; spotIds: string[] };
+    expect(body).toMatchObject({ text: '① [[2]] と ② [[1]]', spotIds: ['s1'] });
+  });
+
+  it('外国語の質問で Stage2 の出力が壊れていたら、日本語の質問と同じく 500', async () => {
+    setup({ respond: [stage1(['s1']), 'not json'] });
+    const res = await post({ message: 'Where is the restroom?', areaId: 'a1' });
+    expect(res.status).toBe(500);
+    expect(logOf('chat.answer_parse_failed')).toMatchObject({ severity: 'WARNING' });
+  });
+
+  it('置き換えた後の文で該当なしを判定する（目印の答えでも、設定文言なら該当なしのピン）', async () => {
+    const gateArea = area('a1', { fallbackSpotId: 'fb', fallbackMessage: '案内所へどうぞ' });
+    setup({
+      data: { ...defaultData(), areas: [gateArea] },
+      respond: [stage1([]), stage2('案内所へどうぞ [[1]]', [{ id: 'fb', name: '案内所' }])],
+    });
+    const res = await post({ message: 'Where is the casino?', areaId: 'a1' });
+    const body = (await res.json()) as { text: string; spotIds: string[]; fallbackSpotId?: string };
+    expect(body.text).toBe('案内所へどうぞ');
+    expect(body).toMatchObject({ spotIds: [], fallbackSpotId: 'fb' });
+  });
+});
+
+// 日本語の質問と、言語を決められない質問（英字 1〜2 語など）では、Stage2 への要求（指示文・入力・出力の形）を
+// 外国語の質問だけの念押しを足す前と 1 バイトも変えない。期待値は、足す前の要求を同じ材料で組み立てたときの SHA-256。
+describe('POST /api/chat: 日本語と言語を決められない質問の Stage2 の要求', () => {
+  const GATE_AREA = area('a1', { spotsRevision: 7, fallbackSpotId: 'fb', fallbackMessage: '案内所でお尋ねください。' });
+
+  function requestHash(request: GenerateRequest): string {
+    const { systemInstruction, prompt, output, temperature, maxOutputTokens } = request;
+    return createHash('sha256')
+      .update(JSON.stringify({ systemInstruction, prompt, output, temperature, maxOutputTokens }))
+      .digest('hex');
+  }
+
+  it.each([
+    ['日本語の質問・現在地あり', 'トイレはどこ？', 'ja', true, 'bc449891072de653e344e8530a8a012a59d71a859c13f781e9d4fb5430dcdbc5'],
+    ['言語を決められない質問・現在地あり', 'ATM', null, true, '0d353623343ddd61b3e0bd0c04deb73754fb64b8df7d53ef67528bf7fba6f7b1'],
+    ['日本語の質問・現在地なし', 'プールはどこ？', 'ja', false, '0ae36b789db9875581dd636b92c8df0facf824d0c7e93f907873c0b6c77a9887'],
+    ['言語を決められない質問・現在地なし', 'Toilet?', null, false, 'afe4d1fcfac0e1e59c4b804ad52543a2f251413e2599d7d32ef702ca144af63f'],
+  ] as const)('%s', async (_label, message, language, withAnchor, expected) => {
+    expect(detectQuestionLanguage(message)).toBe(language);
+    const { llm } = setup({
+      data: { ...defaultData(), areas: [GATE_AREA] },
+      respond: [stage1(['s1', 'fb']), stage2('回答です', [{ id: 's1', name: 'トイレ' }])],
+    });
+    const res = await post({ message, areaId: 'a1', ...(withAnchor ? { anchor: { id: 'p1' } } : {}) });
+    expect(res.status).toBe(200);
+    const [, req2] = llm.calls;
+    expect(req2.output.format === 'json' && req2.output.schema).toBe(STAGE2_SCHEMA);
+    expect(requestHash(req2)).toBe(expected);
   });
 });
 

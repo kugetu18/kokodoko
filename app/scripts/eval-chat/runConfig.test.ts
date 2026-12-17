@@ -20,7 +20,7 @@ describe('readRunConfig', () => {
     const config = readRunConfig({ LLM_PROVIDER: 'anthropic', LLM_MODEL: 'claude-haiku-5-5', LLM_EFFORT: 'none' }, date, '/app');
     expect(config).toMatchObject({
       provider: 'anthropic', model: 'claude-haiku-5-5', effort: 'none', limit: 40, runs: 1, seed: 20261001,
-      chatsPerMinute: 12, concurrency: 2, spotCount: 240, label: null, fakeProvider: false,
+      chatsPerMinute: 12, concurrency: 2, spotCount: 240, label: null, fakeProvider: false, includeAll: [],
       runId: '20261014T053012Z_anthropic_claude-haiku-5-5_ef-none_s20261001',
       outDir: '/app/eval-results/20261014T053012Z_anthropic_claude-haiku-5-5_ef-none_s20261001',
     });
@@ -49,10 +49,11 @@ describe('readRunConfig', () => {
   it('EVAL_* を読む', () => {
     const config = readRunConfig(
       { LLM_PROVIDER: 'openai', LLM_MODEL: 'gpt-6-luna', EVAL_LIMIT: 'all', EVAL_RUNS: '3', EVAL_SEED: '5', EVAL_LABEL: 'O1',
-        EVAL_OUT_DIR: '/out', EVAL_CHATS_PER_MINUTE: '30', EVAL_CONCURRENCY: '3', EVAL_FAKE_PROVIDER: '1' },
+        EVAL_OUT_DIR: '/out', EVAL_CHATS_PER_MINUTE: '30', EVAL_CONCURRENCY: '3', EVAL_FAKE_PROVIDER: '1',
+        EVAL_INCLUDE_ALL: 'multilingual,none' },
       date, '/app',
     );
-    expect(config).toMatchObject({ limit: 'all', runs: 3, seed: 5, label: 'O1', chatsPerMinute: 30, concurrency: 3, fakeProvider: true, effort: 'none' });
+    expect(config).toMatchObject({ limit: 'all', includeAll: ['multilingual', 'none'], runs: 3, seed: 5, label: 'O1', chatsPerMinute: 30, concurrency: 3, fakeProvider: true, effort: 'none' });
     expect(config.outDir).toBe(`/out/${config.runId}`);
   });
 
@@ -61,6 +62,7 @@ describe('readRunConfig', () => {
     expect(() => readRunConfig({ LLM_PROVIDER: 'openai' }, date, '/app')).toThrow(/LLM_MODEL/);
     expect(() => readRunConfig({ LLM_PROVIDER: 'openai', LLM_MODEL: 'm', LLM_EFFORT: 'max' }, date, '/app')).toThrow();
     expect(() => readRunConfig({ LLM_PROVIDER: 'openai', LLM_MODEL: 'm', EVAL_RUNS: '0' }, date, '/app')).toThrow();
+    expect(() => readRunConfig({ LLM_PROVIDER: 'openai', LLM_MODEL: 'm', EVAL_INCLUDE_ALL: 'foreign' }, date, '/app')).toThrow(/foreign/);
   });
 });
 

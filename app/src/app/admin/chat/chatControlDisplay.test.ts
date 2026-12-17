@@ -48,8 +48,7 @@ describe('describeChatControl', () => {
       detail: '2026/12/11 15:00 に自動的にオフになります。',
       usage: `5 / ${DEFAULT_CHAT_DAILY_LIMIT} 問`,
       today: '2026-12-11',
-      enabledAt: '2026/12/11 12:00',
-      updatedAt: '2026/12/11 12:00',
+      lastAction: '2026/12/11 12:00 にオンにしました',
     });
   });
 
@@ -74,14 +73,33 @@ describe('describeChatControl', () => {
     expect(display.detail).toContain(reason);
   });
 
-  it('受付数の形がおかしいときは、読めないことを出し、時刻が無ければ記号', () => {
+  it('受付数の形がおかしいときは、読めないことを出し、最後の操作が無ければ記号', () => {
     const display = displayOf({ enabledUntil: NOON + HOUR, usageDate: '2026-12-11', usageCount: -1 });
     expect(display).toMatchObject({
       headline: 'オフ',
       usage: '読めません（値の形が正しくありません）',
-      enabledAt: '—',
-      updatedAt: '—',
+      lastAction: '—',
     });
+  });
+
+  // 最後の操作の文言。オンは enabledAt と updatedAt が同じ、手動のオフは updatedAt だけが新しい、期限切れはどちらも変わらない。
+  it.each<[string, Record<string, unknown> | null, string]>([
+    ['オン中', { enabledUntil: NOON + HOUR, enabledAt: NOON, updatedAt: NOON }, '2026/12/11 12:00 にオンにしました'],
+    [
+      '手動でオフにした後',
+      { enabledUntil: 0, enabledAt: NOON - 2 * HOUR, updatedAt: NOON - HOUR },
+      '2026/12/11 11:00 にオフにしました',
+    ],
+    [
+      '期限切れの後（自動オフでは時刻が変わらない）',
+      { enabledUntil: NOON - 1, enabledAt: NOON - 4 * HOUR, updatedAt: NOON - 4 * HOUR },
+      '2026/12/11 08:00 にオンにしました',
+    ],
+    ['両方 null', { enabledUntil: 0 }, '—'],
+    ['enabledAt だけ null', { enabledUntil: 0, updatedAt: NOON }, '2026/12/11 12:00 にオフにしました'],
+    ['updatedAt だけ null', { enabledUntil: 0, enabledAt: NOON }, '—'],
+  ])('最後の操作（%s）', (_label, record, expected) => {
+    expect(displayOf(record).lastAction).toBe(expected);
   });
 
   it('上限だけが読めないときも、読めないことを出す', () => {

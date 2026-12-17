@@ -1,7 +1,7 @@
 /**
  * チャットの切り替え画面（/admin/chat）。
  *
- * 今の状態（オン／オフとその理由、期限、今日の受付数と上限、最後に切り替えた時刻）を出し、
+ * 今の状態（オン／オフとその理由、期限、今日の受付数と上限、最後の操作）を出し、
  * 「オンにする」「今すぐオフにする」で切り替える。時刻は日本時間で表示する。
  * 状態を読めないときも、チャットはオフとして扱われることを出す。
  * 今日の受付数を戻す操作と、1 日の上限を変える操作は置かない（費用の天井を画面から外せないようにするため）。
@@ -55,10 +55,8 @@ export default async function ChatControlPage() {
             <dl className="mt-4 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 text-sm text-gray-800">
               <dt className="text-gray-600">今日（{display.today}）の受付数</dt>
               <dd>{display.usage}</dd>
-              <dt className="text-gray-600">最後にオンにした時刻</dt>
-              <dd>{display.enabledAt}</dd>
-              <dt className="text-gray-600">最後に切り替えた時刻</dt>
-              <dd>{display.updatedAt}</dd>
+              <dt className="text-gray-600">最後の操作</dt>
+              <dd>{display.lastAction}</dd>
             </dl>
           </div>
         ) : (

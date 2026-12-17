@@ -39,6 +39,7 @@ import { useMapGesture, ZOOM_STEP_IN, ZOOM_STEP_OUT } from './hooks/useMapGestur
 import { useCenterOnAnchor } from './hooks/useCenterOnAnchor';
 import { usePanToSpot } from './hooks/usePanToSpot';
 import { ZOOM_EPSILON, resolveMapAspectRatio } from './hooks/mapGeometry';
+import { useVisitorText } from './i18n/visitorTextContext';
 
 interface Props {
   area: Area;
@@ -73,6 +74,7 @@ export default function MapCanvas({
   highlight,
   zoomFabBottomCss = '24px',
 }: Props) {
+  const text = useVisitorText();
   // 地図の縦横比は、描画（CSS の aspectRatio）と各フックの計算で同じ値を使う。
   // 0・NaN・無限大などの不正な値は、どちらも既定の 4:3 にそろえる。
   const mapAspectRatio = resolveMapAspectRatio(area.mapAspectRatio);
@@ -139,7 +141,7 @@ export default function MapCanvas({
   if (!mapImageUrl) {
     return (
       <div className="flex items-center justify-center h-full text-sm text-red-600 p-4">
-        このエリアにマップ画像が設定されていません。管理画面からアップロードしてください。
+        {text.mapImageMissing}
       </div>
     );
   }
@@ -176,6 +178,8 @@ export default function MapCanvas({
           <img
             src={mapImageUrl}
             alt={area.name}
+            // エリア名は登録した日本語のまま読み上げる
+            lang="ja"
             className="absolute inset-0 w-full h-full object-contain pointer-events-none"
             draggable={false}
           />

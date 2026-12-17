@@ -24,7 +24,7 @@ import {
 } from './grade';
 import { expectationFor, type Expectation } from './groundTruth';
 import { resolvePrice, type ResolvedPrice } from './prices';
-import { generateQuestions, questionsHash, selectQuestions, type EvalQuestion } from './questions';
+import { eligibleQuestions, generateQuestions, questionsHash, selectQuestions, type EvalQuestion } from './questions';
 import { createRateLimiter, type RateLimiter } from './rateLimiter';
 import { createRecordingProvider, currentCallContext, withCallContext, type RecordedCall } from './recordingProvider';
 import { formatStartLine, type RunConfig } from './runConfig';
@@ -108,8 +108,10 @@ export async function runEval(config: RunConfig, deps: RunnerDeps = {}): Promise
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
   const dataset = generateDataset(config.seed, { spotCount: config.spotCount });
-  const questions = generateQuestions(dataset, config.seed);
-  const selected = selectQuestions(questions, config.limit, config.seed);
+  // 問題セットのハッシュと問数は、抜き出しの対象の問題で数える（名前を挙げたときだけ選ぶ種類は、挙げたときだけ入る）
+  const allQuestions = generateQuestions(dataset, config.seed);
+  const questions = eligibleQuestions(allQuestions, config.includeAll);
+  const selected = selectQuestions(allQuestions, config.limit, config.seed, config.includeAll);
   const expectations = new Map(selected.map((q) => [q.id, expectationFor(q, dataset)]));
   const questionById = new Map(selected.map((q) => [q.id, q]));
   const price = resolvePrice(config.model, env);
@@ -274,6 +276,8 @@ export async function runEval(config: RunConfig, deps: RunnerDeps = {}): Promise
     validSpotIds: new Set(dataset.spots.map((s) => s.id)),
     fallbackSpotId: dataset.area.fallbackSpotId,
     properNames: dataset.properNames,
+    fallbackMessage: dataset.area.fallbackMessage,
+    spotNames: new Map(dataset.spots.map((s) => [s.id, s.name])),
   };
   const grades = plainRecords.map((r) =>
     gradeChat(r, questionById.get(r.questionId) as EvalQuestion, expectations.get(r.questionId) as Expectation, context),

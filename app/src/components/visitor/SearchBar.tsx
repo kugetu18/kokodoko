@@ -17,6 +17,9 @@
  *  - 戻る矢印 → 入力モードへ復帰（前回の入力は消える）
  *  - × → 入力 / 結果ともに完全クリア
  *  - 音声入力は Web Speech API 未対応ブラウザではボタン自体を非表示
+ *  - 音声入力の言語は画面の言語に合わせる（ja-JP / en-US）
+ *  - 検索ピルの右に言語の切り替えボタン（LanguageSwitch）。録音中は押せなくする
+ *    （録音中の言語と結果の扱いを単純にするため。押している間だけの録音なので、ふだんは重ならない）
  *
  * 送信導線:
  *  - Enter キーで submit（送信ボタンは sr-only で非表示・タブ順からも除外）
@@ -26,14 +29,16 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useVoiceInput } from './hooks/useVoiceInput';
-
-// プレースホルダーは Google Maps 風に「ここで検索」固定。
-// 動的ローテは「読まされる文字」が増えて初手で読まれない問題があったため廃止。
-const PLACEHOLDER = 'ここで検索';
+import type { VisitorLocale } from './i18n/visitorText';
+import { useVisitorText } from './i18n/visitorTextContext';
+import LanguageSwitch from './LanguageSwitch';
 
 // 起動直後に「ここが検索バー」と気付かせるための虫めがねパルス時間。
 // ユーザーが入力欄に触れた瞬間に停止し、しつこく光らせない。
 const HINT_PULSE_DURATION_MS = 3000;
+
+// 画面の言語ごとの、音声入力の認識言語
+const SPEECH_LANG: Record<VisitorLocale, string> = { ja: 'ja-JP', en: 'en-US' };
 
 interface Props {
   // 入力欄の値（コントロールド）
@@ -49,6 +54,9 @@ interface Props {
   onClear: () => void;
   // 送信中（応答待ち）。true の間は入力欄と送信を抑止
   busy?: boolean;
+  // 画面の言語と、言語の切り替え（切り替えのボタンに渡す）
+  locale: VisitorLocale;
+  onLocaleChange: (next: VisitorLocale) => void;
 }
 
 export default function SearchBar({
@@ -59,7 +67,10 @@ export default function SearchBar({
   onBack,
   onClear,
   busy,
+  locale,
+  onLocaleChange,
 }: Props) {
+  const text = useVisitorText();
   const isResultMode = Boolean(resultQuery && resultQuery.length > 0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -84,6 +95,7 @@ export default function SearchBar({
       onChange(transcript);
       inputRef.current?.focus();
     },
+    lang: SPEECH_LANG[locale],
   });
 
   function handleSubmit(e: FormEvent) {
@@ -101,78 +113,82 @@ export default function SearchBar({
       className="visitor-header relative z-40 bg-brand-cream px-3 pb-2"
       style={{ paddingTop: 'calc(env(safe-area-inset-top) + 8px)' }}
     >
-      {/* 縁の 1.5px ×上下の分だけ py を減らし、ピルの高さを縁なしのときと同じに保つ */}
-      <div className="rounded-full bg-white border-[1.5px] border-brand-green flex items-center px-2 py-[4.5px] gap-1 focus-within:ring-2 focus-within:ring-blue-400/50 transition-shadow">
-        {isResultMode ? (
-          <ResultModeRow
-            query={resultQuery as string}
-            onBack={onBack}
-            onClear={onClear}
-          />
-        ) : (
-          <form onSubmit={handleSubmit} className="flex-1 flex items-center gap-1">
-            {/* 虫めがね（装飾）。起動 3 秒だけ青色 + パルスで「ここが入力欄」と気付かせる。 */}
-            <span
-              className={`shrink-0 w-8 h-8 inline-flex items-center justify-center ${
-                hintActive ? 'text-blue-600 animate-search-hint' : 'text-brand-green'
-              }`}
-            >
-              <svg
-                viewBox="0 0 24 24"
-                width="18"
-                height="18"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="11" cy="11" r="7" />
-                <path d="M21 21l-4.3-4.3" />
-              </svg>
-            </span>
-            <input
-              ref={inputRef}
-              type="text"
-              value={value}
-              onChange={(e) => {
-                dismissHint();
-                onChange(e.target.value);
-              }}
-              onFocus={dismissHint}
-              placeholder={PLACEHOLDER}
-              disabled={busy}
-              aria-label="施設についての質問"
-              enterKeyHint="search"
-              className="flex-1 min-w-0 bg-transparent outline-none text-sm placeholder-gray-500 disabled:opacity-50"
+      {/* 検索ピル（伸び縮みする）と、右の言語の切り替えボタン（幅は固定） */}
+      <div className="flex items-center gap-2">
+        {/* 縁の 1.5px ×上下の分だけ py を減らし、ピルの高さを縁なしのときと同じに保つ */}
+        <div className="flex-1 min-w-0 rounded-full bg-white border-[1.5px] border-brand-green flex items-center px-2 py-[4.5px] gap-1 focus-within:ring-2 focus-within:ring-blue-400/50 transition-shadow">
+          {isResultMode ? (
+            <ResultModeRow
+              query={resultQuery as string}
+              onBack={onBack}
+              onClear={onClear}
             />
-            {/* 入力ありなら × クリア、なければマイク（対応環境のみ） */}
-            {value.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => {
-                  onChange('');
-                  inputRef.current?.focus();
-                }}
-                className="shrink-0 w-9 h-9 inline-flex items-center justify-center text-brand-green hover:bg-gray-100 rounded-full"
-                aria-label="入力をクリア"
+          ) : (
+            <form onSubmit={handleSubmit} className="flex-1 flex items-center gap-1">
+              {/* 虫めがね（装飾）。起動 3 秒だけ青色 + パルスで「ここが入力欄」と気付かせる。 */}
+              <span
+                className={`shrink-0 w-8 h-8 inline-flex items-center justify-center ${
+                  hintActive ? 'text-blue-600 animate-search-hint' : 'text-brand-green'
+                }`}
               >
-                <IconClose />
-              </button>
-            ) : voice.isSupported ? (
-              <MicButton
-                isRecording={voice.isRecording}
-                onStart={voice.start}
-                onStop={voice.stop}
+                <svg
+                  viewBox="0 0 24 24"
+                  width="18"
+                  height="18"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="M21 21l-4.3-4.3" />
+                </svg>
+              </span>
+              <input
+                ref={inputRef}
+                type="text"
+                value={value}
+                onChange={(e) => {
+                  dismissHint();
+                  onChange(e.target.value);
+                }}
+                onFocus={dismissHint}
+                placeholder={text.searchPlaceholder}
+                disabled={busy}
+                aria-label={text.searchInputLabel}
+                enterKeyHint="search"
+                className="flex-1 min-w-0 bg-transparent outline-none text-sm placeholder-gray-500 disabled:opacity-50"
               />
-            ) : null}
-            {/* Enter キーで submit させるための、視覚上は隠した送信ボタン */}
-            <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true">
-              送信
-            </button>
-          </form>
-        )}
+              {/* 入力ありなら × クリア、なければマイク（対応環境のみ） */}
+              {value.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange('');
+                    inputRef.current?.focus();
+                  }}
+                  className="shrink-0 w-9 h-9 inline-flex items-center justify-center text-brand-green hover:bg-gray-100 rounded-full"
+                  aria-label={text.clearInputLabel}
+                >
+                  <IconClose />
+                </button>
+              ) : voice.isSupported ? (
+                <MicButton
+                  isRecording={voice.isRecording}
+                  onStart={voice.start}
+                  onStop={voice.stop}
+                />
+              ) : null}
+              {/* Enter キーで submit させるための、視覚上は隠した送信ボタン */}
+              <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true">
+                {text.submitLabel}
+              </button>
+            </form>
+          )}
+        </div>
+        <LanguageSwitch locale={locale} onChange={onLocaleChange} disabled={voice.isRecording} />
       </div>
     </div>
   );
@@ -187,13 +203,14 @@ function ResultModeRow({
   onBack: () => void;
   onClear: () => void;
 }) {
+  const text = useVisitorText();
   return (
     <div className="flex-1 flex items-center gap-1">
       <button
         type="button"
         onClick={onBack}
         className="shrink-0 w-9 h-9 inline-flex items-center justify-center text-brand-green hover:bg-gray-100 rounded-full"
-        aria-label="検索結果を閉じて入力に戻る"
+        aria-label={text.closeResultsLabel}
       >
         <svg
           viewBox="0 0 24 24"
@@ -213,7 +230,7 @@ function ResultModeRow({
         type="button"
         onClick={onClear}
         className="flex-1 min-w-0 truncate px-1 text-sm text-left text-gray-900 bg-transparent border-none cursor-pointer focus:outline-none"
-        aria-label="検索をクリアして入力に戻る"
+        aria-label={text.clearSearchAndReturnLabel}
       >
         {query}
       </button>
@@ -221,7 +238,7 @@ function ResultModeRow({
         type="button"
         onClick={onClear}
         className="shrink-0 w-9 h-9 inline-flex items-center justify-center text-brand-green hover:bg-gray-100 rounded-full"
-        aria-label="検索をクリア"
+        aria-label={text.clearSearchLabel}
       >
         <IconClose />
       </button>
@@ -244,6 +261,7 @@ function MicButton({
   onStart: () => void;
   onStop: () => void;
 }) {
+  const text = useVisitorText();
   return (
     <button
       type="button"
@@ -262,7 +280,7 @@ function MicButton({
           ? 'bg-red-500 text-white animate-pulse'
           : 'text-brand-green hover:bg-gray-100'
       }`}
-      aria-label={isRecording ? '音声入力中（離して終了）' : '音声入力（押している間だけ録音）'}
+      aria-label={isRecording ? text.voiceRecordingLabel : text.voiceIdleLabel}
       aria-pressed={isRecording}
     >
       <svg

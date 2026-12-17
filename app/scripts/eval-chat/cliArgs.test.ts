@@ -34,7 +34,8 @@ describe('parseCliArgs: run', () => {
   it('すべてのオプションを写す（相対パスは cwd 基準で絶対パスにする）', () => {
     const cmd = parseCliArgs(
       ['--provider', 'openai', '--model', 'gpt-6-luna', '--runs', '3', '--limit', 'all', '--label', 'O0',
-        '--out', 'tmp/out', '--chats-per-minute', '20', '--concurrency', '4', '--seed', '7'],
+        '--out', 'tmp/out', '--chats-per-minute', '20', '--concurrency', '4', '--seed', '7',
+        '--include-all', 'multilingual,none'],
       ctx,
     );
     expect(cmd).toMatchObject({
@@ -42,6 +43,7 @@ describe('parseCliArgs: run', () => {
       env: {
         LLM_PROVIDER: 'openai', LLM_MODEL: 'gpt-6-luna', EVAL_RUNS: '3', EVAL_LIMIT: 'all', EVAL_LABEL: 'O0',
         EVAL_OUT_DIR: '/work/app/tmp/out', EVAL_CHATS_PER_MINUTE: '20', EVAL_CONCURRENCY: '4', EVAL_SEED: '7',
+        EVAL_INCLUDE_ALL: 'multilingual,none',
       },
     });
     expect(cmd.kind === 'run' && 'LLM_EFFORT' in cmd.env).toBe(false);
@@ -99,6 +101,7 @@ describe('parseCliArgs: compare と help', () => {
   it('--compare は 2 つ以上。run のオプションとは一緒に使えない', () => {
     expect(() => parseCliArgs(['--compare', 'a'], ctx)).toThrow(/2 つ以上/);
     expect(() => parseCliArgs(['--compare', 'a,b', '--provider', 'gemini'], ctx)).toThrow(/--provider/);
+    expect(() => parseCliArgs(['--compare', 'a,b', '--include-all', 'none'], ctx)).toThrow(/--include-all/);
   });
 
   it('--help', () => {

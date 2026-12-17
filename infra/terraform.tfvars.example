@@ -29,3 +29,8 @@ admin_allowed_emails = ["<ADMIN_EMAIL>"]
 # llm_price_cached_input_per_m_usd = 0.03
 # llm_price_cache_write_per_m_usd  = 0.30
 # cost_estimate_usd_jpy            = 160
+
+# 独自ドメインを Cloud Run のサービスに割り当てる。書かなければ割り当てを作らない。
+# 先に、親ドメインの所有を、apply を実行する Google アカウントで Search Console に確認しておく。
+# この値を書いても app_origin は変わらない。app_origin は、新しいドメインの動作を確かめた後に直す。
+# custom_domain = "app.example.com"

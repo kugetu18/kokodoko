@@ -130,6 +130,7 @@ describe('文字と地のコントラスト比が 4.5:1 以上', () => {
     ['チップの詳細ありの印', 'visitor/SpotChip.tsx', 'bg-brand-green text-white', TAILWIND.white, brand('green')],
     ['ピンの ⓘ', 'visitor/NumberedPin.tsx', 'fill="white"', TAILWIND.white, brand('green')],
     ['ヘッダーのアイコン（白いピルの上）', 'visitor/SearchBar.tsx', 'text-brand-green', brand('green'), TAILWIND.white],
+    ['言語の切り替えボタン（白い地）', 'visitor/LanguageSwitch.tsx', 'bg-white border-[1.5px] border-brand-green text-brand-green', brand('green'), TAILWIND.white],
     ['回答欄の見出し', 'VisitorView.tsx', 'font-semibold pt-1 text-brand-green', brand('green'), TAILWIND.white],
     ['詳細カードの閉じる「×」', 'VisitorView.tsx', 'text-gray-500 hover:text-gray-700', TAILWIND['gray-500'], TAILWIND.white],
   ];

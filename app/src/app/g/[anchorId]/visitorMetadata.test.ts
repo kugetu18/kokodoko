@@ -49,6 +49,15 @@ describe('来館者画面の noindex', () => {
   });
 });
 
+// サーバーとブラウザーの描画をそろえるため、最初の言語はサーバーで要求のヘッダーから決めて渡す
+describe('来館者画面の最初の言語', () => {
+  it('Accept-Language から言語を決め、VisitorView に initialLocale として渡す', () => {
+    const page = readSource('page.tsx');
+    expect(page).toContain("pickVisitorLocale((await headers()).get('accept-language'))");
+    expect(page).toMatch(/<VisitorView [^>]*initialLocale=\{locale\}/);
+  });
+});
+
 // デプロイ後の自動確認は、実在しない QR の ID を開いて「200 かつ本文に QRが見つかりません」を検査する。
 // noindex の追加でこの応答を変えていないことを、ソースの形で固定する
 describe('QR が見つからないときの画面の応答（デプロイ後の確認が依存）', () => {
@@ -63,6 +72,16 @@ describe('QR が見つからないときの画面の応答（デプロイ後の�
     expect(page).not.toMatch(/notFound|redirect|permanentRedirect|NextResponse|status\s*[:=]/);
     // 見つからないときの分岐は、画面の描画をそのまま return する
     expect(page).toMatch(/if \(!anchor \|\| !area\) \{[\s\S]*?return \(\s*<div className="mx-auto max-w-3xl p-6">/);
+  });
+
+  // 言語を決める前に出す画面なので、日本語の下に英語を添える
+  it('日本語の下に、英語の見出しと説明を lang="en" で出す', () => {
+    const ja = page.indexOf('QRが見つかりません');
+    const en = page.indexOf('<div lang="en"');
+    expect(ja).toBeGreaterThan(-1);
+    expect(en).toBeGreaterThan(ja);
+    expect(page).toContain('QR code not found');
+    expect(page).toContain('This QR code is not registered or may have been removed.');
   });
 
   it('毎回サーバーで描く（DB を読んだ結果をキャッシュしない）', () => {

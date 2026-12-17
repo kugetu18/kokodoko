@@ -16,6 +16,7 @@
 
 import { useReducedMotion } from './hooks/useReducedMotion';
 import { MAP_GESTURE_IGNORE_ATTR } from './hooks/gestureTarget';
+import { useVisitorText } from './i18n/visitorTextContext';
 
 interface Props {
   // FAB の bottom 位置を CSS 値で指定する（例: '24px' / 'calc(24px + 25vh)'）。
@@ -37,6 +38,7 @@ function tapHaptic() {
 export default function ZoomControls({ bottomCss, canZoomIn, canZoomOut, onZoomIn, onZoomOut }: Props) {
   // モーション低減時はシート追従の bottom トランジション（FAB が滑り上がる動き）を抑制する
   const reduced = useReducedMotion();
+  const text = useVisitorText();
   return (
     <div
       {...{ [MAP_GESTURE_IGNORE_ATTR]: '' }}
@@ -51,7 +53,7 @@ export default function ZoomControls({ bottomCss, canZoomIn, canZoomOut, onZoomI
       }}
     >
       <FabButton
-        ariaLabel="マップを拡大"
+        ariaLabel={text.zoomInLabel}
         disabled={!canZoomIn}
         onClick={() => {
           tapHaptic();
@@ -64,7 +66,7 @@ export default function ZoomControls({ bottomCss, canZoomIn, canZoomOut, onZoomI
         </svg>
       </FabButton>
       <FabButton
-        ariaLabel="マップを縮小"
+        ariaLabel={text.zoomOutLabel}
         disabled={!canZoomOut}
         onClick={() => {
           tapHaptic();

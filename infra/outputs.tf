@@ -27,3 +27,8 @@ output "oauth_redirect_uri" {
   description = "Google Cloud コンソールの OAuth クライアントに登録する承認済みのリダイレクト URI。"
   value       = "${var.app_origin}/auth/callback"
 }
+
+output "custom_domain_dns_records" {
+  description = "独自ドメインの DNS に登録するレコード（name・type・rrdata）。custom_domain が null のときと、割り当ての状態がまだ空のときは空のリスト。サブドメインなら CNAME で、name は親ドメインからの相対名。親ドメインそのものなら A / AAAA で、name の書き方（@ や空欄など）は DNS の事業者ごとに違う。"
+  value       = try(google_cloud_run_domain_mapping.custom[0].status[0].resource_records, null) == null ? [] : google_cloud_run_domain_mapping.custom[0].status[0].resource_records
+}

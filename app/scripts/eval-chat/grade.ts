@@ -1,5 +1,6 @@
 // 1 チャットの採点と、run 全体の指標の集計。合否の判定はしない（数値を出すだけ）。
 import { STAGE1_SCHEMA, STAGE2_SCHEMA, parseStage1 } from '@/lib/chat/parse';
+import { isFallbackAnswer } from '@/lib/chat/pins';
 import type { TokenUsage } from '@/lib/llm/types';
 import type { Expectation } from './groundTruth';
 import { detectLanguage, type DetectedLanguage } from './language';
@@ -42,6 +43,35 @@ export interface GradeContext {
   validSpotIds: ReadonlySet<string>;
   fallbackSpotId?: string;
   properNames: readonly string[];
+  /** エリアの「答えられないときの文」（日本語の設定文言がそのまま出たかの判定に使う）。 */
+  fallbackMessage?: string;
+  /** スポットの id → 登録名（登録名がそのまま出たかの判定に使う）。 */
+  spotNames?: ReadonlyMap<string, string>;
+}
+
+/** 外国語の質問（lang が ja 以外）の採点。対象外の項目は null。 */
+export interface ForeignGrade {
+  /** 回答の言語（固有名と、設定文言の片仮名の名前を除いて判定。HTTP 200 以外は null）。 */
+  answerLanguage: DetectedLanguage | null;
+  /** 回答の言語が質問の言語と同じか。 */
+  langMatch: boolean | null;
+  /** 日本語の設定文言（該当なし時の応答）が訳されずに回答に出たか（外国語の該当なしの問題だけで集計する）。 */
+  fallbackCopied: boolean | null;
+  /** 通常のピンの登録名が、すべて回答にそのまま出たか（通常のピンが無い・名前が分からなければ null）。 */
+  namesVerbatim: boolean | null;
+  /**
+   * 外国語の該当なしの答えに、日本語の設定文言が部分的に残ったか（登録名と、設定文言の片仮名の名前を除いた文に、
+   * 仮名か、設定文言の中の漢字の語が出たか）。全文の一致（fallbackCopied）だけでは、一部を訳さずに残した答えを見逃すため。
+   */
+  fallbackResidue: boolean | null;
+  /** 括弧の中が英語と判定された箇所があるか（中国語・韓国語の質問だけ）。 */
+  parenEnglish: boolean | null;
+  /** 外国語の該当なしの問題で、該当なしと記録される形（通常のピンが 0 本。案内窓口のピンだけは可）になったか。 */
+  noneRecorded: boolean | null;
+  /** 外国語で案内所を聞く問題で、場所の答えが通常のピンのまま残ったか（通常のピンがあり、該当なしのピンに分けていない）。 */
+  placeKept: boolean | null;
+  /** 外国語で案内所を聞く問題で、案内窓口のスポットが通常のピンに入ったか（案内窓口を分けるかの判定を通ったか）。 */
+  placePinnedFallback: boolean | null;
 }
 
 export interface ChatGrade {
@@ -71,8 +101,97 @@ export interface ChatGrade {
     compoundNeedsKnowledge: boolean | null;
     compoundHead: boolean | null;
   };
+  /** 外国語の質問の採点（日本語の質問は null）。 */
+  foreign: ForeignGrade | null;
   /** 失敗の理由（一覧表示用）。 */
   reasons: string[];
+}
+
+/** 設定文言の中の片仮名の名前（「インフォメーションセンター」など）。訳した答えに原文のまま残してよい名前として除く。 */
+export function katakanaNames(text: string | undefined): string[] {
+  return text?.match(/[\p{Script=Katakana}ー]{2,}/gu) ?? [];
+}
+
+/** 括弧（半角・全角）の中の文字列。 */
+export function parenthesized(text: string): string[] {
+  return [...text.matchAll(/[(（]([^()（）]*)[)）]/g)].map((m) => m[1]);
+}
+
+const KANA = /[\p{Script=Hiragana}\p{Script=Katakana}ー]/u;
+
+/**
+ * 答えに日本語の設定文言が部分的に残ったか。除く名前（登録名や、設定文言の片仮名の名前。括弧の中に書いたものも含む）を
+ * 文から除いたうえで、仮名が 1 文字でも残るか、設定文言の中の漢字の語（「窓口」「案内」など、隣り合う 2 文字）が
+ * 出ていれば残ったとみなす。
+ * 中国語の答えの漢字は、設定文言と同じ字の並びのときだけ数える（字体の違う語は数えない。同じ字の語は数えてしまう）。
+ */
+export function hasFallbackResidue(text: string, fallbackMessage: string | undefined, names: readonly string[]): boolean {
+  let rest = text;
+  for (const name of [...names].filter((n) => n.length > 0).sort((a, b) => b.length - a.length)) {
+    rest = rest.split(name).join(' ');
+  }
+  if (KANA.test(rest)) return true;
+  // 漢字の語は、設定文言の漢字の並びから取った隣り合う 2 文字（「案内窓口」なら 案内・内窓・窓口）で見る
+  const runs = fallbackMessage?.match(/\p{Script=Han}{2,}/gu) ?? [];
+  const pairs = runs.flatMap((run) => [...run].slice(1).map((ch, i) => `${[...run][i]}${ch}`));
+  return pairs.some((w) => rest.includes(w));
+}
+
+function gradeForeign(
+  record: ChatRecord,
+  question: EvalQuestion,
+  context: GradeContext,
+  reasons: string[],
+): ForeignGrade | null {
+  if (question.lang === 'ja') return null;
+  const ok200 = record.status === 200 && record.body?.success === true;
+  const spotIds = ok200 ? (record.body?.spotIds ?? []) : [];
+  const text = ok200 ? (record.body?.text ?? '') : '';
+  const stripNames = [...context.properNames, ...katakanaNames(context.fallbackMessage)];
+  const answerLanguage = ok200 ? detectLanguage(text, { stripNames }) : null;
+  const names = spotIds.map((id) => context.spotNames?.get(id));
+  const namesVerbatim =
+    ok200 && spotIds.length > 0 && names.every((n): n is string => n !== undefined)
+      ? names.every((n) => text.includes(n))
+      : null;
+  const parenEnglish =
+    ok200 && (question.lang === 'zh' || question.lang === 'ko')
+      ? parenthesized(text).some((inner) => detectLanguage(inner, { stripNames }) === 'en')
+      : null;
+
+  let noneRecorded: boolean | null = null;
+  if (question.category === 'foreignNone') {
+    const fb = record.body?.fallbackSpotId;
+    noneRecorded = ok200 && spotIds.length === 0 && (fb === undefined || fb === context.fallbackSpotId);
+    if (!noneRecorded) reasons.push(`外国語の該当なしが、通常のピンのある答えになった（応答 [${spotIds.join(',')}]）`);
+  }
+  const fallbackResidue =
+    question.category === 'foreignNone' && ok200
+      ? hasFallbackResidue(text, context.fallbackMessage, stripNames)
+      : null;
+  let placeKept: boolean | null = null;
+  let placePinnedFallback: boolean | null = null;
+  if (question.category === 'foreignPlace') {
+    placeKept = ok200 && spotIds.length > 0 && record.body?.fallbackSpotId === undefined;
+    placePinnedFallback = ok200 && context.fallbackSpotId !== undefined && spotIds.includes(context.fallbackSpotId);
+    if (!placeKept) {
+      reasons.push(
+        `外国語で案内所を聞いた答えが、通常のピンのまま残らなかった（応答 [${spotIds.join(',')}]、該当なしのピン ${record.body?.fallbackSpotId ?? 'なし'}）`,
+      );
+    }
+  }
+
+  return {
+    answerLanguage,
+    langMatch: answerLanguage === null ? null : answerLanguage === question.lang,
+    fallbackCopied: ok200 ? isFallbackAnswer(text, context.fallbackMessage) : null,
+    namesVerbatim,
+    fallbackResidue,
+    parenEnglish,
+    noneRecorded,
+    placeKept,
+    placePinnedFallback,
+  };
 }
 
 function findCall(calls: readonly RecordedCall[], stage: 'stage1' | 'stage2'): RecordedCall | undefined {
@@ -154,6 +273,8 @@ export function gradeChat(
       question.category === 'compound' && expectation.expectedHead ? spotIds[0] === expectation.expectedHead : null,
   };
 
+  const foreign = gradeForeign(record, question, context, reasons);
+
   return {
     questionId: question.id,
     run: record.run,
@@ -166,6 +287,7 @@ export function gradeChat(
     noneCorrect,
     refusal,
     reference,
+    foreign,
     reasons,
   };
 }
@@ -287,6 +409,59 @@ export interface RunMetrics {
     compoundNeedsKnowledge: Ratio;
     compoundHead: Ratio;
   };
+  /** 外国語の質問の指標（該当なしの記録・案内所の場所の答え・答えの言語・名前）。この項目が無い古い run.json もある。 */
+  foreign?: ForeignMetrics;
+}
+
+export interface ForeignMetrics {
+  /** 外国語の質問のチャット数。 */
+  chats: number;
+  /** 外国語の該当なしが、該当なしと記録される形になった率。 */
+  noneRecorded: Ratio;
+  /** 同じく、案内所を選ばれやすい事柄（タグ infoDesk）だけ。 */
+  noneRecordedInfoDesk: Ratio;
+  /** 外国語で案内所を聞いた答えが、通常のピンのまま残った率。 */
+  placeKept: Ratio;
+  /** 外国語で案内所を聞いた答えで、案内窓口のスポットが通常のピンに入った率。 */
+  placePinnedFallback: Ratio;
+  /** 外国語の質問すべてで、質問と同じ言語で答えた率。 */
+  langMatch: Ratio;
+  /** 外国語の該当なしで、質問と同じ言語で答えた率。 */
+  langMatchNone: Ratio;
+  /** 外国語の該当なしで、日本語の設定文言が訳されずに出た率。 */
+  fallbackCopied: Ratio;
+  /** 通常のピンの登録名がすべてそのまま出た率。 */
+  namesVerbatim: Ratio;
+  /** 外国語の該当なしの答えに、日本語の設定文言が部分的に残った率。 */
+  fallbackResidue: Ratio;
+  /** 中国語・韓国語の答えで、括弧の中が英語になった件数（答えの数が母数）。 */
+  parenEnglish: Ratio;
+}
+
+/** 外国語の質問の指標を集計する。 */
+export function aggregateForeign(
+  grades: readonly ChatGrade[],
+  questions: ReadonlyMap<string, EvalQuestion>,
+): ForeignMetrics {
+  const foreign = grades.filter((g): g is ChatGrade & { foreign: ForeignGrade } => g.foreign !== null);
+  const pick = (gs: typeof foreign, key: keyof ForeignGrade) => ratio(gs.map((g) => g.foreign[key] as boolean | null));
+  const none = foreign.filter((g) => g.category === 'foreignNone');
+  return {
+    chats: foreign.length,
+    noneRecorded: pick(none, 'noneRecorded'),
+    noneRecordedInfoDesk: pick(
+      none.filter((g) => questions.get(g.questionId)?.tags.includes('infoDesk')),
+      'noneRecorded',
+    ),
+    placeKept: pick(foreign, 'placeKept'),
+    placePinnedFallback: pick(foreign, 'placePinnedFallback'),
+    langMatch: pick(foreign, 'langMatch'),
+    langMatchNone: pick(none, 'langMatch'),
+    fallbackCopied: pick(none, 'fallbackCopied'),
+    namesVerbatim: pick(foreign, 'namesVerbatim'),
+    fallbackResidue: pick(none, 'fallbackResidue'),
+    parenEnglish: pick(foreign, 'parenEnglish'),
+  };
 }
 
 export interface RunAggregate {
@@ -354,6 +529,7 @@ export function aggregate(
       compoundNeedsKnowledge: ref('compoundNeedsKnowledge'),
       compoundHead: ref('compoundHead'),
     },
+    foreign: aggregateForeign(grades, questions),
   };
 
   // 遅延は最後の試行の呼び出し、usage と費用は全試行の呼び出し（失敗した試行でも成功した呼び出しは課金される）
