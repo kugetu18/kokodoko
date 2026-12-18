@@ -16,7 +16,7 @@ import Logo from '@/components/brand/Logo';
 import DemoPhone from '@/components/landing/DemoPhone';
 import DemoQr from '@/components/landing/DemoQr';
 import { DEMO_FACILITY, DEMO_SCREEN_READER_TEXT } from '@/components/landing/demoScript';
-import { demoAnchorHref, demoAnchorQrUrl } from '@/components/landing/landingConfig';
+import { demoAnchorHref, demoAnchorQrUrl, LANDING_GITHUB_URL } from '@/components/landing/landingConfig';
 import { FOREIGN_LANGUAGE_FEATURES } from '@/components/landing/foreignLanguage';
 import { ogImage } from '@/components/landing/landingImages';
 import { readLandingAppOrigin } from '@/components/landing/landingOrigin';
@@ -100,6 +100,23 @@ export default function LandingPage() {
               行きたい場所は、AI にふだんの言葉で聞けます。
               アプリを入れる必要も、ログインも要りません。
             </p>
+            <p className="mt-2 max-w-2xl text-base leading-relaxed sm:text-lg">
+              お祭りや展示会など、数日や 1 日だけの会場にも向いています。
+            </p>
+            {/* デモに入るボタンは、ページでここだけに置く（同じ画面に 2 つ並ぶと紛らわしいため）。
+                添え書きはボタンの理由づけなので、ボタンと一緒に、リンクが出るときだけ出す */}
+            {demoHref !== null && (
+              <div className="mt-6">
+                <a
+                  href={demoHref}
+                  className="inline-flex items-center gap-2 rounded-full bg-brand-green px-5 py-2.5 text-sm font-bold text-brand-cream hover:opacity-90"
+                >
+                  デモの画面をひらく
+                  <span aria-hidden="true">→</span>
+                </a>
+                <p className="mt-2 text-xs">デモの AI の応答は、費用を抑えるため、ふだんは止めています。</p>
+              </div>
+            )}
           </div>
         </section>
 
@@ -116,7 +133,7 @@ export default function LandingPage() {
                 <li>3. 答えの場所に番号のピンが立ちます。</li>
               </ol>
               <p className="sr-only">{DEMO_SCREEN_READER_TEXT}</p>
-              {demoHref !== null && <DemoLink href={demoHref} qrUrl={demoQrUrl} />}
+              {demoQrUrl !== null && <DemoQrPanel url={demoQrUrl} />}
             </div>
             <figure className="flex flex-col items-center md:order-1">
               <DemoPhone />
@@ -179,6 +196,14 @@ export default function LandingPage() {
             <a href="/admin" className="text-xs underline underline-offset-4 hover:no-underline">
               管理者ログイン
             </a>
+            <a
+              href={LANDING_GITHUB_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline underline-offset-4 hover:no-underline"
+            >
+              GitHub
+            </a>
           </nav>
           <div className="space-y-1 text-xs">
             <p>
@@ -228,28 +253,16 @@ function FeatureCards({
   );
 }
 
-// デモの来館者画面へのリンク。ID は設定の定数からだけ作り、空か形が合わないときは呼ばれない。
-// qrUrl があれば、注記の下に同じ画面をひらく QR を置く（PC で見ている人が、スマートフォンで来館者と同じ体験をできるように）。
-// QR の段は md より狭い幅では隠す（スマートフォンで見ているとき、その画面に映った QR は読めないため。リンクは残る）
-function DemoLink({ href, qrUrl }: { href: string; qrUrl: string | null }) {
+// 最初の節のボタンと同じ画面をひらく QR。PC で見ている人が、スマートフォンで来館者と同じ体験をできるようにする。
+// md より狭い幅では枠ごと隠す（スマートフォンで見ているとき、その画面に映った QR は読めず、枠だけが残ってしまうため）。
+// 呼ぶのは、リンク先があって公開元 URL が https のとき（demoQrUrl が null でないとき）だけ
+function DemoQrPanel({ url }: { url: string }) {
   return (
-    <div className="mt-6 rounded-xl bg-brand-cream p-4">
-      <a
-        href={href}
-        className="inline-flex items-center gap-2 rounded-full bg-brand-green px-5 py-2.5 text-sm font-bold text-brand-cream hover:opacity-90"
-      >
-        デモの画面をひらく
-        <span aria-hidden="true">→</span>
-      </a>
-      <p className="mt-2 text-xs">AI の応答は休止中のことがあります。</p>
-      {qrUrl !== null && (
-        <div className="mt-4 hidden items-center gap-4 border-t border-gray-300 pt-4 md:flex">
-          <DemoQr url={qrUrl} />
-          <p className="text-sm leading-relaxed">
-            スマートフォンのカメラでこの QR を読むと、来館者と同じように、現在地つきの案内がひらきます。
-          </p>
-        </div>
-      )}
+    <div className="mt-6 hidden items-center gap-4 rounded-xl bg-brand-cream p-4 md:flex">
+      <DemoQr url={url} />
+      <p className="text-sm leading-relaxed">
+        スマートフォンのカメラでこの QR を読むと、「デモの画面をひらく」と同じ画面が、現在地つきでひらきます。
+      </p>
     </div>
   );
 }

@@ -10,6 +10,7 @@ import {
   isValidEntityId,
   MAX_LABEL_CHARS,
   MAX_LABELS,
+  MAX_URL_CHARS,
   readJsonObject,
 } from './adminInput';
 
@@ -77,6 +78,15 @@ describe('checkOptionalString', () => {
     expect(checkOptionalString('x'.repeat(2001), 'description', 2000)).toEqual({
       ok: false,
       error: 'description は 2,000 文字以内にしてください',
+    });
+  });
+
+  it('url の上限（MAX_URL_CHARS）は 2,000 文字で、2,000 文字は通し 2,001 文字は誤り', () => {
+    expect(MAX_URL_CHARS).toBe(2000);
+    expect(checkOptionalString('x'.repeat(2000), 'url', MAX_URL_CHARS).ok).toBe(true);
+    expect(checkOptionalString('x'.repeat(2001), 'url', MAX_URL_CHARS)).toEqual({
+      ok: false,
+      error: 'url は 2,000 文字以内にしてください',
     });
   });
 

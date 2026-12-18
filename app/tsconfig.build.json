@@ -9,6 +9,8 @@
     "src/**/*.test.ts",
     "src/**/*.test.tsx",
     "vitest.config.mts",
-    "scripts/**"
+    "scripts/**",
+    "e2e/**",
+    "playwright.config.ts"
   ]
 }

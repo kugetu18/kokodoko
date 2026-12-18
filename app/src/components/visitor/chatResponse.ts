@@ -88,3 +88,12 @@ export function chatFailureText(failure: ChatFailure, text: VisitorText): string
       return text.networkError;
   }
 }
+
+/**
+ * 失敗が「チャットは休止中」のお知らせか。サーバーの応答には機械で読める理由の項目が無く、
+ * 休止中（オフ・期限切れ・設定が無い・受付の読み書きの失敗）は 503 でだけ返るので、状態の番号で見分ける。
+ * 本文が JSON として読めない 503 は invalidResponse になり、手前の基盤が返した失敗かもしれないので含めない。
+ */
+export function isChatClosedNotice(failure: ChatFailure): boolean {
+  return failure.kind === 'http' && failure.status === 503;
+}

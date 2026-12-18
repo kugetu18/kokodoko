@@ -8,6 +8,11 @@
  */
 import { isLandingAppOrigin } from './landingOrigin';
 
+// 公開リポジトリのトップ（フッターのリンク先）。紹介ページは @/app/privacy/* を読み込めないので、ここに持つ。
+// プライバシーポリシーの問い合わせ先（operatorInfo.ts の CONTACT_URL）はこの URL の /issues で、
+// 食い違わないことを landingConfig.test.ts で確かめている
+export const LANDING_GITHUB_URL = 'https://github.com/kugetu18/kokodoko';
+
 // デモに使うアンカー（QR）の ID。リンク先は「中央広場のレストハウス」。
 // 空文字や、形が合わない値（下の isValidAnchorId が false）にすると、リンクは出さない
 export const DEMO_ANCHOR_ID: string = 'anchor_mxn07x2xkg9m7n';

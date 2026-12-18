@@ -19,8 +19,10 @@ import {
   type Spot,
 } from '@/lib/types';
 import LabelInput from '@/components/admin/LabelInput';
+import { MAX_URL_CHARS } from '@/lib/adminLimits';
 import { blobProxyPath } from '@/lib/blob/http';
 import AnchorQrModal from '@/components/admin/AnchorQrModal';
+import { resolveMapAspectRatio } from '@/components/visitor/hooks/mapGeometry';
 
 type Mode = 'spot' | 'anchor';
 type Visibility = 'visible' | 'dim' | 'hidden';
@@ -464,8 +466,8 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
             onClick={handleMapClick}
             className="relative select-none cursor-crosshair"
             style={{
-              // mapAspectRatio が既知なら同じ縦横比でレイアウト
-              aspectRatio: area.mapAspectRatio ? `${area.mapAspectRatio}` : '4 / 3',
+              // mapAspectRatio が有効な値なら同じ縦横比、そうでなければ来館者画面と同じ既定値でレイアウト
+              aspectRatio: `${resolveMapAspectRatio(area.mapAspectRatio)}`,
               width: `${zoom * 100}%`,
             }}
           >
@@ -985,6 +987,7 @@ function SpotForm({
           inputMode="url"
           className="w-full border border-gray-300 rounded-md px-2 py-1"
           value={value.url}
+          maxLength={MAX_URL_CHARS}
           onChange={(e) => onChange({ ...value, url: e.target.value })}
           onKeyDown={handleEnterSubmit}
           placeholder="https://example.com/restaurant"

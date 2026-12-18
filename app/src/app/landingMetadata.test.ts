@@ -75,3 +75,11 @@ describe('buildLandingMetadata（APP_ORIGIN が無い・正しくない）', () 
     expect(meta.twitter).toBeUndefined();
   });
 });
+
+describe('LANDING_DESCRIPTION', () => {
+  // 検索結果や SNS で切られにくい長さに収める。イベント向けの一文も入れる
+  it('イベント向けの一文を含み、150 文字以内', () => {
+    expect(LANDING_DESCRIPTION).toContain('お祭りや展示会など、数日や 1 日だけの会場にも向いています');
+    expect(LANDING_DESCRIPTION.length).toBeLessThanOrEqual(150);
+  });
+});

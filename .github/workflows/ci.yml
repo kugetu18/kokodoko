@@ -143,18 +143,21 @@ jobs:
       # 環境変数なしで 200 になること（DB・LLM・env に触れない）と、応答がキャッシュされない（Cache-Control: no-store）こと
       - name: Check /api/health
         run: |
-          # Node が待ち受けを始める前は reset（56）になり curl の --retry では拾えないため、自前ループで最大 30 秒待つ
+          # Node が待ち受けを始める前は reset（56）になり curl の --retry では拾えないため、自前ループで待つ。
+          # 回数ではなく実時間（SECONDS）で 30 秒を上限にする。1 回の curl は接続 2 秒・全体 5 秒で打ち切るので、
+          # 30 秒の直前に始まった 1 回が最長 5 秒かかっても、待ちの合計は最長で約 35 秒で終わる
           ok=0
-          for i in $(seq 1 30); do
-            # 成功したらヘッダーを保存してループを抜ける
-            if curl -fsS -D - -o /dev/null http://localhost:8080/api/health > health-headers.txt; then
+          deadline=$((SECONDS + 30))
+          while [ "${SECONDS}" -lt "${deadline}" ]; do
+            # 成功したらヘッダーを保存してループを抜ける（時間切れも失敗なので、そのまま再試行になる）
+            if curl -fsS --connect-timeout 2 --max-time 5 -D - -o /dev/null http://localhost:8080/api/health > health-headers.txt; then
               ok=1
               break
             fi
             # 失敗したら 1 秒待って再試行
             sleep 1
           done
-          # 30 回失敗したらコンテナのログを出して明示的に失敗させる（パイプを使わないので終了コードは隠れない）
+          # 30 秒（最長で約 35 秒）たっても成功しなければコンテナのログを出して明示的に失敗させる（パイプを使わないので終了コードは隠れない）
           if [ "${ok}" -ne 1 ]; then
             docker logs app
             exit 1
@@ -194,8 +197,10 @@ jobs:
           session_secret="ci-dummy-session-secret-0123456789abcdef"
           login_location="${origin}/auth/login?next=%2Fadmin"
 
-          status_of() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
-          location_of() { curl -sS -D - -o /dev/null "$@" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p'; }
+          # 応答しない相手で止まらないよう、接続 5 秒・全体 30 秒で打ち切る。時間切れは curl の失敗（終了コード 28）になり、
+          # 呼び出しは代入（code="$(...)"）なので -e でその場で落ちる。location_of はパイプの途中で失敗しても、空の Location が期待値と食い違って落ちる
+          status_of() { curl -sS --connect-timeout 5 --max-time 30 -o /dev/null -w '%{http_code}' "$@"; }
+          location_of() { curl -sS --connect-timeout 5 --max-time 30 -D - -o /dev/null "$@" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p'; }
           # セッション Cookie の値 v1.<ペイロード>.<署名> を作る。ペイロードは base64url の JSON、
           # 署名は鍵をセッション秘密、メッセージを "session.v1." + ペイロードとする HMAC-SHA256 の base64url
           # 引数: 1 = 署名の鍵, 2 = メールアドレス
@@ -214,10 +219,13 @@ jobs:
             ' "$1" "$2"
           }
 
-          # 起動を待つ（/api/health は公開なので認証なしで 200 になる）
+          # 起動を待つ（/api/health は公開なので認証なしで 200 になる）。
+          # 回数ではなく実時間（SECONDS）で 30 秒を上限にする。1 回の curl は接続 2 秒・全体 5 秒で打ち切るので、
+          # 30 秒の直前に始まった 1 回が最長 5 秒かかっても、待ちの合計は最長で約 35 秒で終わる
           ok=0
-          for i in $(seq 1 30); do
-            if curl -fsS -o /dev/null "${origin}/api/health"; then
+          deadline=$((SECONDS + 30))
+          while [ "${SECONDS}" -lt "${deadline}" ]; do
+            if curl -fsS --connect-timeout 2 --max-time 5 -o /dev/null "${origin}/api/health"; then
               ok=1
               break
             fi
@@ -581,3 +589,47 @@ jobs:
       - name: Remove container
         if: always()
         run: docker rm -f app app-auth app-mem || true
+
+  # 来館者画面をブラウザー（Chromium）で動かす試験。ほかのジョブと並列に走る。
+  # 保存先はすべてメモリ上で、AI には接続しない（試験が起動する開発サーバーの設定は app/playwright.config.ts）。
+  # 失敗したときは、画面の写真と操作の記録を成果物に残す
+  e2e:
+    name: browser e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          # quality-gates と同じ（本番の Node 22 に合わせる）
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      # ブラウザーのキャッシュはしない。毎回取り直すので、版の食い違いが起きない。
+      # --only-shell は、画面の無い実行専用の Chromium だけを取る（試験は画面なしで動かす）
+      - name: Install Chromium
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Run e2e tests
+        timeout-minutes: 10
+        run: npm run test:e2e
+
+      - name: Upload report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-report
+          path: |
+            app/playwright-report
+            app/test-results
+          retention-days: 7

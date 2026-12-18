@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SerialQueueTimeoutError, pendingSerialKeys, runSerially } from './serial';
 
 // 試験の時間を短くするため、上限は小さい値にする
@@ -13,9 +13,18 @@ function gate() {
   return { open, opened };
 }
 
-const tick = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
+// 時間の上限は偽の時計で進める（本物の時間を待たない）。advance(0) は、待っている処理を先に進めるだけ
+const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
 describe('runSerially', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   // 同じキーの処理は、来た順に 1 件ずつ実行する
   it('同じキーは 1 件ずつ、来た順に実行する', async () => {
     const order: string[] = [];
@@ -34,7 +43,7 @@ describe('runSerially', () => {
       order.push('c');
       return 'c';
     }, OPTIONS);
-    await tick();
+    await advance(0);
     expect(order).toEqual(['a start']);
     first.open();
     expect(await Promise.all([a, b, c])).toEqual(['a', 'b', 'c']);
@@ -78,12 +87,14 @@ describe('runSerially', () => {
       order.push('c');
     }, { waitTimeoutMs: 1_000, holdLimitMs: 5_000 });
 
-    const error = await b.catch((e: unknown) => e);
+    const bOutcome = b.catch((e: unknown) => e);
+    await advance(30);
+    const error = await bOutcome;
     expect(error).toBeInstanceOf(SerialQueueTimeoutError);
     expect((error as SerialQueueTimeoutError).key).toBe('k-wait');
     expect(ranB).toBe(false);
     // b が打ち切られても、c は a が終わるまで始まらない
-    await tick(30);
+    await advance(30);
     expect(order).toEqual(['a start']);
     first.open();
     await Promise.all([a, c]);
@@ -95,6 +106,7 @@ describe('runSerially', () => {
     const stuck = gate();
     const a = runSerially('k-hold', () => stuck.opened, { waitTimeoutMs: 1_000, holdLimitMs: 30 });
     const b = runSerially('k-hold', async () => 'b', { waitTimeoutMs: 1_000, holdLimitMs: 1_000 });
+    await advance(30);
     expect(await b).toBe('b');
     stuck.open();
     await a;
@@ -109,7 +121,9 @@ describe('runSerially', () => {
     const b = runSerially('k-keep', async () => {
       ranB = true;
     }, { waitTimeoutMs: 30 });
-    await expect(b).rejects.toBeInstanceOf(SerialQueueTimeoutError);
+    const bOutcome = b.catch((e: unknown) => e);
+    await advance(30);
+    expect(await bOutcome).toBeInstanceOf(SerialQueueTimeoutError);
     expect(ranB).toBe(false);
 
     // a が止まっているあいだに並んだ c は、a が終わってから実行される
@@ -118,7 +132,7 @@ describe('runSerially', () => {
       ranC = true;
       return 'c';
     }, { waitTimeoutMs: 1_000 });
-    await tick(30);
+    await advance(30);
     expect(ranC).toBe(false);
     stuck.open();
     await a;
@@ -131,7 +145,7 @@ describe('runSerially', () => {
       runSerially('k-clean', async () => undefined, OPTIONS),
       runSerially('k-clean', async () => undefined, OPTIONS),
     ]);
-    await tick();
+    await advance(0);
     expect(pendingSerialKeys()).not.toContain('k-clean');
   });
 });

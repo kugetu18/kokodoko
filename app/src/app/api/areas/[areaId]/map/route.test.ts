@@ -63,12 +63,46 @@ function upload(areaId: string, fields: { file?: File; aspectRatio?: string }) {
   return POST(request, { params: Promise.resolve({ areaId }) });
 }
 
+/** 外から終わらせられる処理。 */
+function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { open, opened };
+}
+
+// 差し替える前の withImageTargetLock（本物）。モックの実装を一度だけ確保しておく
+const realWithImageTargetLock = vi.mocked(withImageTargetLock).getMockImplementation()!;
+
+// nextLockCall が登録した「呼ばれたら解決する合図」の待ち列。先頭から 1 回の呼び出しにつき 1 つ使う
+const lockCallSignals: Array<() => void> = [];
+
+/**
+ * 次に withImageTargetLock が呼ばれた（同じ対象の順番待ちに入った）ときに解決する Promise を返す。
+ * 呼ぶたびに待ち列へ合図を 1 つ足し、呼び出しが来るたびに先頭の合図を解決してから本物を呼ぶ。
+ * 2 回続けて呼べば、1 回目と 2 回目の呼び出しを到着順に別々に待てる。
+ * 時間や繰り返し確認に頼らずに、要求が到着する順を決めるために使う。
+ */
+function nextLockCall(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    lockCallSignals.push(resolve);
+  });
+}
+
 beforeEach(() => {
+  vi.mocked(withImageTargetLock).mockImplementation((...args) => {
+    lockCallSignals.shift()?.();
+    return realWithImageTargetLock(...args);
+  });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
 afterEach(() => {
+  // 待ち受けの残りと差し替えた実装を次の試験へ持ち越さない
+  lockCallSignals.length = 0;
+  vi.mocked(withImageTargetLock).mockImplementation(realWithImageTargetLock);
   __setRepositoriesForTest(null);
   __setBlobStoreForTest(null);
   vi.mocked(convertImage).mockClear();
@@ -452,17 +486,23 @@ describe('POST /api/areas/[areaId]/map', () => {
     const fileK1 = await pngFile('#eeeeee');
     expect((await upload('a1', { file: fileK0 })).status).toBe(200);
     const k0 = (await repos.areas.get('a1'))!.mapImagePath!;
-    // K1 の保存を遅らせ、その間に K0 に戻す登録が来るようにする
+    // K1 の保存を止めておき、K0 に戻す登録が順番待ちに入ってから再開する
     const put = blobs.put.bind(blobs);
+    const k1Saving = gate();
     vi.spyOn(blobs, 'put').mockImplementationOnce(async (...args) => {
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await k1Saving.opened;
       return put(...args);
     });
     // K1 への差し替えが同じ対象の順番待ちに入った後で、K0 に戻す登録を始める（到着の順を決めておく）
     vi.mocked(withImageTargetLock).mockClear();
+    const k1Queued = nextLockCall();
+    const k0Queued = nextLockCall();
     const toK1Pending = upload('a1', { file: fileK1 });
-    await vi.waitFor(() => expect(withImageTargetLock).toHaveBeenCalledTimes(1));
-    const [toK1, backToK0] = await Promise.all([toK1Pending, upload('a1', { file: fileK0 })]);
+    await k1Queued;
+    const backToK0Pending = upload('a1', { file: fileK0 });
+    await k0Queued;
+    k1Saving.open();
+    const [toK1, backToK0] = await Promise.all([toK1Pending, backToK0Pending]);
     expect([toK1.status, backToK0.status]).toEqual([200, 200]);
     const current = (await repos.areas.get('a1'))!.mapImagePath!;
     expect(current).toBe(k0);

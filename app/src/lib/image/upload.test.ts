@@ -120,23 +120,29 @@ describe('convertForUpload', () => {
 describe('withImageTargetLock・isImageBusyError', () => {
   // 同じ対象への処理は、先の処理が終わるまで始まらない
   it('同じ対象への処理は 1 件ずつ', async () => {
-    const order: string[] = [];
-    let finishFirst!: () => void;
-    const first = withImageTargetLock('area-map:t1', async () => {
-      order.push('first start');
-      await new Promise<void>((resolve) => {
-        finishFirst = resolve;
+    // 待ちの上限（打ち切り）の手前まで偽の時計を進めて、後の処理が始まらないことを確かめる
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const order: string[] = [];
+      let finishFirst!: () => void;
+      const first = withImageTargetLock('area-map:t1', async () => {
+        order.push('first start');
+        await new Promise<void>((resolve) => {
+          finishFirst = resolve;
+        });
+        order.push('first end');
       });
-      order.push('first end');
-    });
-    const second = withImageTargetLock('area-map:t1', async () => {
-      order.push('second');
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(order).toEqual(['first start']);
-    finishFirst();
-    await Promise.all([first, second]);
-    expect(order).toEqual(['first start', 'first end', 'second']);
+      const second = withImageTargetLock('area-map:t1', async () => {
+        order.push('second');
+      });
+      await vi.advanceTimersByTimeAsync(IMAGE_TARGET_WAIT_MS / 2);
+      expect(order).toEqual(['first start']);
+      finishFirst();
+      await Promise.all([first, second]);
+      expect(order).toEqual(['first start', 'first end', 'second']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // 番を持った処理が終わらないあいだは、どれだけ時間がたっても番を渡さない（途中で渡すと処理が重なり、

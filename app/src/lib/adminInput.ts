@@ -6,6 +6,7 @@
  * どの関数も例外を投げず、結果（ok / error）を返す。error は利用者（管理者）に返してよい文言。
  */
 import { NextResponse } from 'next/server';
+import { MAX_URL_CHARS } from '@/lib/adminLimits';
 import { isValidAreaId, readChatBody } from '@/lib/chat/request';
 import { normalizeLabelInputs, type Position } from '@/lib/types';
 
@@ -19,12 +20,8 @@ export const MAX_LABEL_CHARS = 30;
 export const MAX_LABELS = 20;
 /** エリアの「該当なしのときの案内文」の最大文字数。管理画面の入力欄の上限（200 文字）と同じにする。 */
 export const MAX_FALLBACK_MESSAGE_CHARS = 200;
-/**
- * スポットの外部リンク（url）の最大文字数（trim の後）。来館者の画面にスポットの一覧と一緒に埋め込まれるので、
- * 長すぎる値でページが重くなったり、保存先の文書の大きさの上限に当たったりしないようにする。
- * ふつうの URL が収まる余裕を持たせた値にする。
- */
-export const MAX_URL_CHARS = 2_000;
+/** スポットの外部リンク（url）の最大文字数。管理画面の入力欄の上限と同じ値を使うため、定義は adminLimits.ts にある。 */
+export { MAX_URL_CHARS };
 
 /** 本文が JSON のオブジェクトとして読めないときの文言。 */
 export const INVALID_JSON_MESSAGE = '本文は JSON のオブジェクトで送ってください';

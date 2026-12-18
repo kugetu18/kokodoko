@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { generateId } from '@/lib/id';
-import { DEMO_ANCHOR_ID, demoAnchorHref, demoAnchorQrUrl, isValidAnchorId } from './landingConfig';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { CONTACT_URL } from '@/app/privacy/operatorInfo';
+import { DEMO_ANCHOR_ID, LANDING_GITHUB_URL, demoAnchorHref, demoAnchorQrUrl, isValidAnchorId } from './landingConfig';
 
 describe('isValidAnchorId', () => {
   // アプリが作る ID の形（接頭辞_英数字）と、手で作る英大文字・ハイフン入りの ID を受け付ける
@@ -101,5 +104,56 @@ describe('demoAnchorQrUrl', () => {
   it('リンク先が null なら null', () => {
     expect(demoAnchorQrUrl('https://app.example.com', null)).toBeNull();
     expect(demoAnchorQrUrl('https://app.example.com', demoAnchorHref(''))).toBeNull();
+  });
+});
+
+describe('LANDING_GITHUB_URL', () => {
+  // 紹介ページは privacy の値を読み込めないので、同じリポジトリを指す 2 つの定数が食い違わないことをここで確かめる
+  it('末尾に /issues を足すと、プライバシーポリシーの問い合わせ先と同じになる', () => {
+    expect(`${LANDING_GITHUB_URL}/issues`).toBe(CONTACT_URL);
+  });
+
+  it('リポジトリのトップを指す https の URL（末尾スラッシュ・パス・クエリ無し）', () => {
+    expect(LANDING_GITHUB_URL).toMatch(/^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/);
+  });
+});
+
+// TSX は試験から読み込めないので、ページのソースの形で確かめる
+describe('紹介ページ（page.tsx）のリンクと文言', () => {
+  const page = readFileSync(join(__dirname, '..', '..', 'app', 'page.tsx'), 'utf8');
+
+  it('フッターの GitHub のリンクは、新しいタブで開き rel を付ける', () => {
+    expect(page).toContain('href={LANDING_GITHUB_URL}');
+    expect(page).toMatch(/href=\{LANDING_GITHUB_URL\}\s+target="_blank"\s+rel="noopener noreferrer"/);
+  });
+
+  // 節の境目は、ページ内の注釈コメントで切る（最初の節 / 動く見本の節）
+  const heroSection = page.slice(page.indexOf('{/* はじめ'), page.indexOf('{/* 動く見本'));
+  const demoSection = page.slice(page.indexOf('{/* 動く見本'), page.indexOf('{/* できること'));
+
+  it('デモのボタンは最初の節に 1 つだけ置き、動く見本の節には置かない', () => {
+    expect(page.match(/href=\{demoHref\}/g)).toHaveLength(1);
+    expect(heroSection).toContain('href={demoHref}');
+    expect(heroSection).toContain('デモの画面をひらく');
+    expect(demoSection).not.toContain('href={demoHref}');
+    // 切り出した部品が残っていると、ボタンが 2 つに戻りやすい
+    expect(page).not.toMatch(/DemoButton|DemoLink/);
+  });
+
+  it('デモの入口の添え書きは、止めている理由を述べ、最初の節のボタンと同じ囲みの中に置く', () => {
+    const note = 'デモの AI の応答は、費用を抑えるため、ふだんは止めています。';
+    expect(page.split(note)).toHaveLength(2);
+    expect(page).not.toContain('休止中のことがあります');
+    const guarded = heroSection.slice(heroSection.indexOf('{demoHref !== null && ('));
+    expect(guarded).toContain(note);
+    expect(guarded.indexOf('href={demoHref}')).toBeLessThan(guarded.indexOf(note));
+  });
+
+  it('QR は動く見本の節に置き、QR が出るときだけ出す。狭い幅では枠ごと隠す', () => {
+    expect(demoSection).toContain('{demoQrUrl !== null && <DemoQrPanel url={demoQrUrl} />}');
+    expect(heroSection).not.toContain('DemoQr');
+    const panel = page.slice(page.indexOf('function DemoQrPanel'));
+    // 枠（クリーム色の囲み）と同じ要素に hidden と md:flex を付ける。中身だけを隠すと、狭い幅で空の枠が残る
+    expect(panel).toMatch(/className="[^"]*\bhidden\b[^"]*\bbg-brand-cream\b[^"]*\bmd:flex\b[^"]*"/);
   });
 });

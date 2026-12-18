@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chatFailureText, readChatResponse, type ChatFailure } from './chatResponse';
+import { chatFailureText, isChatClosedNotice, readChatResponse, type ChatFailure } from './chatResponse';
 import { VISITOR_TEXT } from './i18n/visitorText';
 
 // JSON の本文を持つ応答を作る
@@ -101,5 +101,42 @@ describe('chatFailureText（失敗の種類から、今の言語の文を選ぶ�
     const text = VISITOR_TEXT[locale];
     expect(chatFailureText({ kind: 'invalidResponse' }, text)).toBe(text.invalidResponseError);
     expect(chatFailureText({ kind: 'network' }, text)).toBe(text.networkError);
+  });
+});
+
+describe('isChatClosedNotice（休止中のお知らせか、赤いエラーかを分ける）', () => {
+  // 応答を読み、失敗の種類を取り出す（成功なら試験を失敗させる）
+  async function failureOf(res: Response): Promise<ChatFailure> {
+    const result = await readChatResponse(res);
+    if (result.ok) throw new Error('失敗の応答のはずが成功になった');
+    return result.failure;
+  }
+
+  // サーバーが休止中に返す実際の応答（503 と文言）を読んだ結果
+  it('休止中の応答（503）はお知らせ', async () => {
+    const failure = await failureOf(jsonResponse({ success: false, error: 'ただいまチャットは休止中です。' }, 503));
+    expect(isChatClosedNotice(failure)).toBe(true);
+  });
+
+  // サーバーの文が無い 503 でも、状態の番号で休止中と分かる
+  it('文の無い 503 もお知らせ', () => {
+    expect(isChatClosedNotice({ kind: 'http', status: 503, serverMessage: null })).toBe(true);
+  });
+
+  // 上限（429）・生成の失敗（500）・入力の誤り（400, 413）は、来館者に見せる失敗なので赤いエラーのまま
+  it.each([400, 413, 429, 500, 502])('状態 %i の失敗はお知らせにしない', async (status) => {
+    const failure = await failureOf(jsonResponse({ success: false, error: 'x' }, status));
+    expect(isChatClosedNotice(failure)).toBe(false);
+  });
+
+  it('通信の失敗はお知らせにしない', () => {
+    expect(isChatClosedNotice({ kind: 'network' })).toBe(false);
+  });
+
+  // 本文が JSON として読めない 503 は、手前の基盤の失敗かもしれないので赤いエラーのまま
+  it('本文が読めない 503 はお知らせにしない', async () => {
+    const failure = await failureOf(new Response('<html>Service Unavailable</html>', { status: 503 }));
+    expect(failure).toEqual({ kind: 'invalidResponse' });
+    expect(isChatClosedNotice(failure)).toBe(false);
   });
 });

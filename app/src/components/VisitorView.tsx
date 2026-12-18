@@ -54,7 +54,7 @@ import SpotChip from './visitor/SpotChip';
 import { useBottomSheet, SNAP_HEIGHT_VH } from './visitor/hooks/useBottomSheet';
 import { VISITOR_TEXT, type VisitorLocale } from './visitor/i18n/visitorText';
 import { VisitorTextProvider, useVisitorText } from './visitor/i18n/visitorTextContext';
-import { chatFailureText, readChatResponse, type ChatFailure } from './visitor/chatResponse';
+import { chatFailureText, isChatClosedNotice, readChatResponse, type ChatFailure } from './visitor/chatResponse';
 
 // ZoomControls FAB の基本下端マージン。シート展開中は peek/expanded 高さ分上に押し上げる
 const FAB_BASE_BOTTOM_PX = 24;
@@ -319,11 +319,36 @@ export default function VisitorView({ area, anchor, spots, initialLocale }: Prop
               : text.askPromptHeading}
           </h2>
           {busy && <AnswerSkeleton />}
-          {error && (
-            <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md p-2">
-              {chatFailureText(error, text)}
-            </div>
-          )}
+          {error &&
+            (isChatClosedNotice(error) ? (
+              // 休止中は来館者の操作の失敗ではないので、赤ではなく製品の色のお知らせにする。
+              // 読み上げは、まわりのシート（aria-live="polite"）の指定で控えめに通知されるので、ここでは role を付けない
+              <div
+                className="flex items-start gap-1.5 text-xs text-brand-green bg-brand-cream border border-brand-green rounded-md p-2"
+              >
+                <svg
+                  className="mt-px shrink-0"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="10" />
+                  <path d="M12 16v-4" />
+                  <path d="M12 8h.01" />
+                </svg>
+                <span>{chatFailureText(error, text)}</span>
+              </div>
+            ) : (
+              <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md p-2">
+                {chatFailureText(error, text)}
+              </div>
+            ))}
           {!busy && matchedCount > 0 && (
             // 件数の下に番号付きチップを並べる。横方向に流して折り返し
             <div className="flex flex-wrap gap-1.5">

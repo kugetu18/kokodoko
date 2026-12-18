@@ -33,3 +33,9 @@ yarn-error.log*
 
 # eval results
 /eval-results/
+
+# Playwright（画面の試験）の出力
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/

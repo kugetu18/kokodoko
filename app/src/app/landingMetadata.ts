@@ -17,7 +17,7 @@ import { isLandingAppOrigin } from '@/components/landing/landingOrigin';
 export const SITE_NAME = 'KoKoどこ？';
 export const LANDING_TITLE = 'KoKoどこ？｜QR を読むと、現在地つきの地図と AI の案内がひらく';
 export const LANDING_DESCRIPTION =
-  '施設に貼った QR コードを読むだけで、現在地つきの地図がひらきます。行きたい場所は AI にふだんの言葉で聞けます。アプリの導入もログインも要りません。';
+  '施設に貼った QR コードを読むだけで、現在地つきの地図がひらきます。行きたい場所は AI にふだんの言葉で聞けます。お祭りや展示会など、数日や 1 日だけの会場にも向いています。アプリの導入もログインも要りません。';
 export const LANDING_IMAGE_ALT = 'KoKoどこ？ のロゴと、番号のピンが立った施設の地図';
 
 /** 取り込んだ画像（next の StaticImageData）のうち、使う項目だけ */
