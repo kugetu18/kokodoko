@@ -50,6 +50,8 @@ export interface VisitorText {
   generatingHeading: string;
   // 検索前の見出し
   askPromptHeading: string;
+  // 「チャットは休止中」のお知らせが出ているときの見出し。質問を誘う文のままだと、誘っておいて断る形になるため差し替える
+  chatClosedHeading: string;
   noSpotsHeading: string;
   foundSpotsHeading: (count: number) => string;
   citationsPrefix: string;
@@ -105,6 +107,7 @@ const ja: VisitorText = {
 
   generatingHeading: '応答を生成中…',
   askPromptHeading: '気になることを聞いてみてください',
+  chatClosedHeading: 'いまは質問を受け付けていません',
   noSpotsHeading: '案内できる場所が見つかりませんでした',
   foundSpotsHeading: (count) => `${count} 件見つかりました`,
   citationsPrefix: '参照:',
@@ -159,6 +162,7 @@ const en: VisitorText = {
 
   generatingHeading: 'Generating an answer…',
   askPromptHeading: 'Ask anything about this place',
+  chatClosedHeading: "We're not taking questions right now",
   noSpotsHeading: 'No matching places found',
   foundSpotsHeading: (count) => `${places(count)} found`,
   citationsPrefix: 'Sources:',

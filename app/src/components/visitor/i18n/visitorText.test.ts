@@ -154,6 +154,7 @@ describe('来館者画面の日本語の辞書', () => {
     expect(ja.openSheetLabel).toBe('シートを開く');
     expect(ja.minimizeSheetLabel).toBe('シートを最小化');
     expect(ja.askPromptHeading).toBe('気になることを聞いてみてください');
+    expect(ja.chatClosedHeading).toBe('いまは質問を受け付けていません');
     expect(ja.noSpotsHeading).toBe('案内できる場所が見つかりませんでした');
     expect(ja.citationsPrefix).toBe('参照:');
     expect(ja.closeLabel).toBe('閉じる');

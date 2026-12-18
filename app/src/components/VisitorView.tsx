@@ -54,6 +54,7 @@ import SpotChip from './visitor/SpotChip';
 import { useBottomSheet, SNAP_HEIGHT_VH } from './visitor/hooks/useBottomSheet';
 import { VISITOR_TEXT, type VisitorLocale } from './visitor/i18n/visitorText';
 import { VisitorTextProvider, useVisitorText } from './visitor/i18n/visitorTextContext';
+import { answerHeading } from './visitor/answerHeading';
 import { chatFailureText, isChatClosedNotice, readChatResponse, type ChatFailure } from './visitor/chatResponse';
 
 // ZoomControls FAB の基本下端マージン。シート展開中は peek/expanded 高さ分上に押し上げる
@@ -310,13 +311,7 @@ export default function VisitorView({ area, anchor, spots, initialLocale }: Prop
 
         <AnswerSheet controller={sheet} disabled={Boolean(selectedSpot)}>
           <h2 className="text-sm font-semibold pt-1 text-brand-green">
-            {busy
-              ? text.generatingHeading
-              : latestModelTurn
-              ? matchedCount > 0
-                ? text.foundSpotsHeading(matchedCount)
-                : text.noSpotsHeading
-              : text.askPromptHeading}
+            {answerHeading({ busy, hasModelTurn: latestModelTurn !== null, matchedCount, error }, text)}
           </h2>
           {busy && <AnswerSkeleton />}
           {error &&
