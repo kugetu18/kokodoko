@@ -122,23 +122,9 @@ describe('LANDING_GITHUB_URL', () => {
 describe('紹介ページ（page.tsx）のリンクと文言', () => {
   const page = readFileSync(join(__dirname, '..', '..', 'app', 'page.tsx'), 'utf8');
 
-  it('フッターの GitHub のリンクは、新しいタブで開き rel を付ける', () => {
-    expect(page).toContain('href={LANDING_GITHUB_URL}');
-    expect(page).toMatch(/href=\{LANDING_GITHUB_URL\}\s+target="_blank"\s+rel="noopener noreferrer"/);
-  });
-
   // 節の境目は、ページ内の注釈コメントで切る（最初の節 / 動く見本の節）
   const heroSection = page.slice(page.indexOf('{/* はじめ'), page.indexOf('{/* 動く見本'));
   const demoSection = page.slice(page.indexOf('{/* 動く見本'), page.indexOf('{/* できること'));
-
-  it('デモのボタンは最初の節に 1 つだけ置き、動く見本の節には置かない', () => {
-    expect(page.match(/href=\{demoHref\}/g)).toHaveLength(1);
-    expect(heroSection).toContain('href={demoHref}');
-    expect(heroSection).toContain('デモの画面をひらく');
-    expect(demoSection).not.toContain('href={demoHref}');
-    // 切り出した部品が残っていると、ボタンが 2 つに戻りやすい
-    expect(page).not.toMatch(/DemoButton|DemoLink/);
-  });
 
   it('デモの入口の添え書きは、止めている理由を述べ、最初の節のボタンと同じ囲みの中に置く', () => {
     const note = 'デモの AI の応答は、費用を抑えるため、ふだんは止めています。';

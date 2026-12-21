@@ -37,6 +37,18 @@ export interface PolicySection {
 
 export const POLICY_TITLE = 'プライバシーポリシー';
 
+/**
+ * 文面を最後に実質的に変えた日（YYYY-MM-DD、日本時間）。ページの「最終更新日」に出す。
+ * このファイルや operatorInfo.ts の文面を変えたときは、この日付も変える（誤字などの直しでは変えない）。
+ */
+export const POLICY_LAST_UPDATED = '2026-12-17';
+
+/** YYYY-MM-DD を「2026年12月17日」の形にする（月・日の先頭の 0 は付けない）。 */
+export function formatPolicyDate(isoDate: string): string {
+  const [year, month, day] = isoDate.split('-').map(Number);
+  return `${year}年${month}月${day}日`;
+}
+
 export const POLICY_INTRO = `このページは、「KoKoどこ？」で、来館者の方と管理者の方の情報がどのように扱われるかを説明するものです。運営者は「${OPERATOR_NAME}」です。`;
 
 export const POLICY_SECTIONS: readonly PolicySection[] = [

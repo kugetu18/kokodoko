@@ -5,7 +5,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { CONTACT_URL } from './operatorInfo';
-import { POLICY_INTRO, POLICY_SECTIONS, POLICY_TITLE } from './policyContent';
+import {
+  POLICY_INTRO,
+  POLICY_LAST_UPDATED,
+  POLICY_SECTIONS,
+  POLICY_TITLE,
+  formatPolicyDate,
+} from './policyContent';
 
 export const metadata: Metadata = {
   title: `${POLICY_TITLE} | KoKoどこ？`,
@@ -40,6 +46,9 @@ export default function PrivacyPage() {
           </Link>
         </p>
         <h1 className="text-xl font-bold text-brand-green">{POLICY_TITLE}</h1>
+        <p className="text-sm text-gray-700">
+          最終更新日: <time dateTime={POLICY_LAST_UPDATED}>{formatPolicyDate(POLICY_LAST_UPDATED)}</time>
+        </p>
         <p className="leading-relaxed">{POLICY_INTRO}</p>
         {POLICY_SECTIONS.map((section) => (
           <section key={section.id} id={section.id} className="space-y-2">

@@ -28,6 +28,8 @@
  */
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { MAX_MESSAGE_LENGTH } from '@/lib/chat/constants';
+import { clampQuestion } from './clampQuestion';
 import { useVoiceInput } from './hooks/useVoiceInput';
 import type { VisitorLocale } from './i18n/visitorText';
 import { useVisitorText } from './i18n/visitorTextContext';
@@ -89,10 +91,11 @@ export default function SearchBar({
     if (hintActive) setHintActive(false);
   };
 
-  // 音声入力結果は入力欄に流し込み、ユーザーに Enter 確定させる
+  // 音声入力結果は入力欄に流し込み、ユーザーに Enter 確定させる。
+  // 入力欄の maxLength はプログラムから入れる値には効かないので、サーバーの上限に切ってから入れる
   const voice = useVoiceInput({
     onResult: (transcript) => {
-      onChange(transcript);
+      onChange(clampQuestion(transcript));
       inputRef.current?.focus();
     },
     lang: SPEECH_LANG[locale],
@@ -159,6 +162,8 @@ export default function SearchBar({
                 disabled={busy}
                 aria-label={text.searchInputLabel}
                 enterKeyHint="search"
+                // サーバーが受け付ける上限と同じ。超える質問は送っても 400 になるので、入力の時点で止める
+                maxLength={MAX_MESSAGE_LENGTH}
                 className="flex-1 min-w-0 bg-transparent outline-none text-sm placeholder-gray-500 disabled:opacity-50"
               />
               {/* 入力ありなら × クリア、なければマイク（対応環境のみ） */}

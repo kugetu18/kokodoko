@@ -21,7 +21,6 @@ function functionSamples(text: VisitorText): Record<string, string[]> {
     // サーバーの文が無いときの文（サーバーの文があるときは、その文がそのまま出うるので、ここでは見ない）
     httpErrorMessage: SAMPLE_STATUSES.map((status) => text.httpErrorMessage(status, null)),
     spotDetailLabel: [text.spotDetailLabel(SAMPLE_NAME)],
-    currentLocationLabel: [text.currentLocationLabel(SAMPLE_NAME)],
     pinDetailLabel: [text.pinDetailLabel(SAMPLE_NUMBER, SAMPLE_NAME)],
     // 詳細の有無の両方
     spotChipLabel: [
@@ -112,8 +111,7 @@ describe('来館者画面の日本語の辞書', () => {
       expect(ja.spotDetailLabel('カフェ')).toBe('カフェ の詳細');
     });
 
-    it('現在地の読み上げと札', () => {
-      expect(ja.currentLocationLabel('1Fインフォメーション')).toBe('現在地: 1Fインフォメーション');
+    it('現在地の札', () => {
       // 札は「前置き + 空白 + 名前」で描く（CurrentLocationPin）。前置きは以前の「いま: 」の前の部分
       expect(ja.currentLocationBadgePrefix).toBe('いま:');
     });
@@ -217,7 +215,6 @@ describe('来館者画面の英語の辞書', () => {
   // スポット名などの登録した文字は、日本語のまま英語の文に入る
   it('名前の入る文は、登録した名前をそのまま入れる', () => {
     expect(en.currentLocationBadgePrefix).toBe('Here:');
-    expect(en.currentLocationLabel('1Fインフォメーション')).toBe('You are here: 1Fインフォメーション');
     expect(en.spotChipLabel(2, 'カフェ', true)).toBe('2. カフェ (details available)');
     expect(en.spotChipLabel(2, 'カフェ', false)).toBe('2. カフェ');
     expect(en.pinDetailLabel(2, 'カフェ')).toBe('2. カフェ (tap for details)');

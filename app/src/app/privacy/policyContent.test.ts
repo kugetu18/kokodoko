@@ -1,8 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { CONTACT_URL, DELETION_POLICY, OPERATOR_NAME } from './operatorInfo';
-import { LOG_RETENTION_DAYS, POLICY_INTRO, POLICY_SECTIONS } from './policyContent';
+import PrivacyPage from './page';
+import {
+  LOG_RETENTION_DAYS,
+  POLICY_INTRO,
+  POLICY_LAST_UPDATED,
+  POLICY_SECTIONS,
+  formatPolicyDate,
+} from './policyContent';
 
 const allText = [POLICY_INTRO, ...POLICY_SECTIONS.flatMap((s) => [s.title, ...s.paragraphs])].join('\n');
 
@@ -212,5 +221,37 @@ describe('プライバシーポリシーのページ（page.tsx）', () => {
   it('運営者が決める値は operatorInfo.ts からだけ読む（ページにも本文にも直書きしない）', () => {
     expect(page).not.toContain('github.com');
     expect(readFileSync(join(__dirname, 'policyContent.ts'), 'utf8')).not.toContain('github.com/');
+  });
+});
+
+describe('最終更新日', () => {
+  // 日付の形が壊れていると、画面の表示も壊れる
+  it('定数は実在する YYYY-MM-DD の日付', () => {
+    expect(POLICY_LAST_UPDATED).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const date = new Date(`${POLICY_LAST_UPDATED}T00:00:00Z`);
+    expect(date.toISOString().slice(0, 10)).toBe(POLICY_LAST_UPDATED);
+  });
+
+  // 月・日の先頭の 0 は付けない
+  it('日本語の日付に整える', () => {
+    expect(formatPolicyDate('2026-12-17')).toBe('2026年12月17日');
+    expect(formatPolicyDate('2027-01-05')).toBe('2027年1月5日');
+  });
+
+  // ページに「最終更新日」として、定数の日付が time 要素で出る（見出しの次、本文の前）
+  it('ページに最終更新日が出る', () => {
+    const html = renderToStaticMarkup(createElement(PrivacyPage));
+    expect(html).toContain(
+      `最終更新日: <time dateTime="${POLICY_LAST_UPDATED}">${formatPolicyDate(POLICY_LAST_UPDATED)}</time>`,
+    );
+    // 位置が -1（見つからない）だと、下の前後の検査が意味なく通ってしまうので、先に見つかっていることを確かめる
+    const headingAt = html.indexOf('<h1');
+    const introAt = html.indexOf(POLICY_INTRO);
+    const updatedAt = html.indexOf('最終更新日');
+    expect(headingAt).toBeGreaterThanOrEqual(0);
+    expect(introAt).toBeGreaterThanOrEqual(0);
+    expect(updatedAt).toBeGreaterThanOrEqual(0);
+    expect(updatedAt).toBeGreaterThan(headingAt);
+    expect(updatedAt).toBeLessThan(introAt);
   });
 });

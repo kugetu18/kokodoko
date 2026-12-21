@@ -72,7 +72,11 @@ export default function NumberedPin({
         // SVG の底中央（ピン先端）を指定座標に揃える
         transform: 'translate(-50%, -100%)',
       }}
-      aria-label={`${number}. ${label}`}
+      // 外枠の名前は、中にボタンが無いときだけ付ける。role が無い div の aria-label は読み上げソフトに
+      // 無視されうるので img にする（中身は読み上げの対象外）。ボタンがあるときは、img にするとボタンが
+      // 読み上げから隠れ、aria-label だけだと無視されうるので、外枠には何も付けない
+      // （名前の札は lang="ja" のまま読ませ、日本語の名前を日本語の発音で読み上げる）
+      {...(interactive ? {} : { role: 'img', 'aria-label': `${number}. ${label}` })}
     >
       <div
         className={`relative animate-pin-appear ${highlighted ? 'animate-pin-highlight' : ''}`}
@@ -87,6 +91,8 @@ export default function NumberedPin({
           height={PIN_HEIGHT}
           viewBox="0 0 24 32"
           overflow="visible"
+          // ボタンがあるときは、図の中の数字を別に読ませない（番号はボタンの名前に入っている）
+          aria-hidden={interactive ? true : undefined}
           className="block drop-shadow pointer-events-none"
           style={{ opacity: hasDetail === false ? 0.85 : 1 }}
         >

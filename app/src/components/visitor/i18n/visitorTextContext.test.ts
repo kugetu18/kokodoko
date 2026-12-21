@@ -31,7 +31,6 @@ describe('useVisitorText', () => {
         createElement(CurrentLocationPin, { x: 0.5, y: 0.5, label: '1Fインフォメーション' }),
       ),
     );
-    expect(html).toContain('aria-label="You are here: 1Fインフォメーション"');
     // 前置きは英語、名前は日本語の lang のまま。見える文字は以前と同じ「Here: 〜」
     expect(html).toContain('Here: <span lang="ja">1Fインフォメーション</span>');
     expect(visibleText(html)).toBe('Here: 1Fインフォメーション');
@@ -42,7 +41,6 @@ describe('useVisitorText', () => {
     const html = renderToStaticMarkup(
       createElement(CurrentLocationPin, { x: 0.5, y: 0.5, label: '1Fインフォメーション' }),
     );
-    expect(html).toContain('aria-label="現在地: 1Fインフォメーション"');
     // 見える文字は、名前を分ける前と 1 文字も変わらない（間の空白も）
     expect(html).toContain('いま: <span lang="ja">1Fインフォメーション</span>');
     expect(visibleText(html)).toBe('いま: 1Fインフォメーション');

@@ -45,11 +45,11 @@ test('QR の行き先の来館者画面で質問を送ると、地図にピン�
     await expect(page.getByRole('heading', { name: '1 件見つかりました' })).toBeVisible({ timeout: 2_000 });
   }).toPass({ timeout: 30_000 });
 
-  // ピン（aria-label は「番号. スポット名」）とスポットのチップが出る（件数の見出しは上で確かめ済み）
-  const pinLabel = `1. ${venue.spot.name}`;
-  // 地図のピンは div で、同じ文言の aria-label がチップ（button）にもあるので、要素の種類で分ける
-  await expect(page.locator(`div[aria-label="${pinLabel}"]`)).toBeVisible();
-  await expect(page.getByRole('button', { name: pinLabel, exact: true })).toBeVisible();
+  // ピンとスポットのチップが出る（件数の見出しは上で確かめ済み）。
+  // 地図のピンは、読み上げ用の名前や role の付け方が変わりうるので、名前ではなく、ピンの中に描かれた番号（svg の文字）で探す。
+  // チップの番号は svg ではなく span なので、取り違えない
+  await expect(page.locator('svg text', { hasText: /^1$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: `1. ${venue.spot.name}`, exact: true })).toBeVisible();
 
   // 画面が送った本文は、質問・エリア・現在地（アンカーの ID だけ）の 3 つ
   expect(sentBodies).toEqual([{ message: QUESTION, areaId: venue.areaId, anchor: { id: venue.anchor.id } }]);

@@ -31,7 +31,9 @@ export default function CurrentLocationPin({ x, y, label }: Props) {
         top: `${y * 100}%`,
         transform: 'translate(-50%, -50%)',
       }}
-      aria-label={text.currentLocationLabel(label)}
+      // 外枠には role も aria-label も付けない。aria-label は画面の言語で読まれるので、英語の画面で
+      // 日本語の名前が英語の発音になる。見える札の文字（前置き + lang="ja" の名前）をそのまま読ませ、
+      // 名前を登録した日本語の発音で読み上げる
     >
       <span
         className="block rounded-full bg-brand-aqua shadow-lg animate-pin-dot-blink"

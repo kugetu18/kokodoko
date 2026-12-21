@@ -962,8 +962,8 @@ function SpotForm({
       <div>
         <label className="block text-xs text-gray-600 mb-0.5">説明</label>
         <p className="text-[11px] text-gray-500 mb-1">
-          AI が答えの文を作るときに使います。営業時間・雰囲気・おすすめなど。
-          候補に挙がったスポットのうち、どれを案内するかを決める手がかりにもなります。
+          AI が答えの文を作るときの材料として使います。営業時間・雰囲気・おすすめなど。
+          場所を探すとき（候補に挙げるとき）には使われないので、探してほしい言葉は名前かラベルに入れてください。
         </p>
         <p className="text-[11px] text-amber-700 mb-1">
           ※ 公式ページの URL は、説明ではなく下の「公式ページ URL」欄に書いてください。

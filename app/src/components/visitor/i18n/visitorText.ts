@@ -79,7 +79,6 @@ export interface VisitorText {
   mapImageMissing: string;
   zoomInLabel: string;
   zoomOutLabel: string;
-  currentLocationLabel: (anchorLabel: string) => string;
   // 現在地の札の前置き。札は「前置き + 空白 + 名前」で、名前は登録した日本語のまま lang="ja" で出すため、名前とは分けて持つ
   currentLocationBadgePrefix: string;
   pinDetailLabel: (number: number, spotName: string) => string;
@@ -129,7 +128,6 @@ const ja: VisitorText = {
   mapImageMissing: 'このエリアにマップ画像が設定されていません。管理画面からアップロードしてください。',
   zoomInLabel: 'マップを拡大',
   zoomOutLabel: 'マップを縮小',
-  currentLocationLabel: (anchorLabel) => `現在地: ${anchorLabel}`,
   currentLocationBadgePrefix: 'いま:',
   pinDetailLabel: (number, spotName) => `${number}. ${spotName}（タップで詳細）`,
   spotChipLabel: (number, spotName, hasDetail) =>
@@ -203,7 +201,6 @@ const en: VisitorText = {
   mapImageMissing: 'No map image is set for this area. Please upload one from the admin page.',
   zoomInLabel: 'Zoom in on the map',
   zoomOutLabel: 'Zoom out on the map',
-  currentLocationLabel: (anchorLabel) => `You are here: ${anchorLabel}`,
   currentLocationBadgePrefix: 'Here:',
   pinDetailLabel: (number, spotName) => `${number}. ${spotName} (tap for details)`,
   spotChipLabel: (number, spotName, hasDetail) =>
