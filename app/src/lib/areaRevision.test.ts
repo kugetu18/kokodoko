@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { incrementSpotsRevision } from '@/lib/areaRevision';
+import { captureLogs } from '@/lib/auth/testing';
 import { __setRepositoriesForTest } from '@/lib/data';
 import { createMemoryRepositories } from '@/lib/data/memory';
 import type { Area } from '@/lib/types';
@@ -35,29 +36,45 @@ describe('incrementSpotsRevision', () => {
   });
 
   it('存在しない id でも throw せず warn だけ出す', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const logs = captureLogs();
     __setRepositoriesForTest(createMemoryRepositories());
     await expect(incrementSpotsRevision('missing')).resolves.toBeUndefined();
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(logs).toEqual([
+      expect.objectContaining({
+        severity: 'WARNING',
+        event: 'area.revision_increment_failed',
+        areaId: 'missing',
+        error: expect.stringContaining('missing'),
+      }),
+    ]);
   });
 
   it('areaId が空なら何もしない（Repository を呼ばない）', async () => {
     const repos = createMemoryRepositories();
     const spy = vi.spyOn(repos.areas, 'incrementSpotsRevision');
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const logs = captureLogs();
     __setRepositoriesForTest(repos);
     await incrementSpotsRevision('');
     expect(spy).not.toHaveBeenCalled();
-    expect(warn).not.toHaveBeenCalled();
+    expect(logs).toEqual([]);
   });
 
   it('Repository が想定外のエラーを投げても握りつぶす', async () => {
     const repos = createMemoryRepositories({ areas: [area('a1')] });
     vi.spyOn(repos.areas, 'incrementSpotsRevision').mockRejectedValueOnce(new Error('boom'));
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const logs = captureLogs();
     __setRepositoriesForTest(repos);
     await expect(incrementSpotsRevision('a1')).resolves.toBeUndefined();
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(logs).toEqual([expect.objectContaining({ event: 'area.revision_increment_failed', error: 'boom' })]);
+  });
+
+  it('Error でないものが投げられても、内容を残す', async () => {
+    const repos = createMemoryRepositories({ areas: [area('a1')] });
+    vi.spyOn(repos.areas, 'incrementSpotsRevision').mockRejectedValueOnce('raw failure');
+    const logs = captureLogs();
+    __setRepositoriesForTest(repos);
+    await incrementSpotsRevision('a1');
+    expect(logs).toEqual([expect.objectContaining({ areaId: 'a1', error: 'raw failure' })]);
   });
 });
 

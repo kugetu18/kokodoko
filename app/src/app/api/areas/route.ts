@@ -6,8 +6,10 @@
  */
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import { formatError } from '@/lib/chat/errors';
 import { getRepositories } from '@/lib/data';
 import { generateId } from '@/lib/id';
+import { logger } from '@/lib/logger';
 import type { Area, SpotLabelDomain } from '@/lib/types';
 import {
   badRequest,
@@ -22,7 +24,7 @@ export async function GET() {
     const areas = await getRepositories().areas.list();
     return NextResponse.json({ success: true, areas });
   } catch (error) {
-    console.error('[areas:GET] error:', error);
+    await logger.error({ event: 'areas.list_failed', error: formatError(error) });
     return NextResponse.json({ success: false, error: 'failed to list areas' }, { status: 500 });
   }
 }
@@ -66,7 +68,7 @@ export async function POST(request: NextRequest) {
     await getRepositories().areas.save(area);
     return NextResponse.json({ success: true, area });
   } catch (error) {
-    console.error('[areas:POST] error:', error);
+    await logger.error({ event: 'areas.create_failed', error: formatError(error) });
     return NextResponse.json({ success: false, error: 'failed to create area' }, { status: 500 });
   }
 }

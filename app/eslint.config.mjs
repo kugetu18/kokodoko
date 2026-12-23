@@ -107,6 +107,10 @@ const moduleGlobs = (modules) =>
 const moduleRegex = (modules) =>
   `/(^|\\x2f)lib\\x2f(${modules.map((m) => m.replaceAll("/", "\\x2f")).join("|")})(\\.[cm]?[jt]sx?)?(\\x2f|$)/`;
 
+// lib/ の外にある試験用の補助(フックの試験で共有する偽物)。同じフォルダからの "./testing" と、"…/hooks/testing" の
+// どちらの書き方(別名・相対)も拾う。
+const uiTestHelperPattern = "(^\\./|(^|/)hooks/)testing(\\.[cm]?[jt]sx?)?$";
+
 const productionImplsHint =
   "本番用の実装は直接 import できません。各入口の index(@/lib/data の getRepositories()、@/lib/blob の getBlobStore()、@/lib/search の getKnowledgeSearch()、@/lib/llm の getLlmProvider()、@/lib/embedding の getEmbeddingClient()、@/lib/ops の getChatLogQuery())経由で得てください(動的 import と require も同じ)。";
 const testDoublesHint =
@@ -205,8 +209,14 @@ const restrictionGroups = {
   testDoubles: {
     uiOnly: true,
     paths: [],
-    patterns: [{ group: moduleGlobs(testDoubleModules), message: testDoublesHint }],
-    dynamic: syntaxSelectors(moduleRegex(testDoubleModules), testDoublesHint),
+    patterns: [
+      { group: moduleGlobs(testDoubleModules), message: testDoublesHint },
+      { regex: uiTestHelperPattern, message: testDoublesHint },
+    ],
+    dynamic: [
+      ...syntaxSelectors(moduleRegex(testDoubleModules), testDoublesHint),
+      ...syntaxSelectors(`/${uiTestHelperPattern.replaceAll("/", "\\x2f")}/`, testDoublesHint),
+    ],
   },
 };
 
@@ -254,7 +264,7 @@ const uiIgnoredFiles = uiExtensions.map((ext) => `**/*.test.${ext}`);
 // landingRestrictions() は uiRestrictions() の中身に紹介ページ用の制限を足した形で返す。
 //   - 読み込みは許可の一覧に合うものだけ(一覧に無いものはすべて落とす。禁止の一覧だと新しい読み口が抜けるため)。
 //     許すもの: 同じフォルダのファイル(./x)、番号のピン・現在地のピン・ロゴの部品、@/components/landing/*、
-//     @/styles/ の CSS、next と react の本体(型と JSX のため。next/headers・next/server などの下の階層は許さない)。
+//     @/styles/ の CSS、next と react の本体(型と JSX のため。next/headers・next/server などの下の階層は、下の 2 つの例外のほかは許さない)。
 //     画面の部品を許すと、@/lib/* を書かなくても通信する部品(来館者画面の本体や検索欄)が入り込むため、部品は名指しで許す。
 //   - 「..」を含む読み込みは、別名(@/...)でも相対でも落とす(許したパスの後ろに ../ を付けて外へ出られないように)。
 //   - @/lib/* は読み込めない。公開元 URL(APP_ORIGIN)だけは要るので、読み口を landingOrigin.ts の 1 ファイルに閉じ、
@@ -263,6 +273,11 @@ const uiIgnoredFiles = uiExtensions.map((ext) => `**/*.test.${ext}`);
 //     そのファイルでも env.appOrigin 以外の使い方(ほかの getter・分割代入・別名・受け渡し)を落とす。
 //   - 外部の部品は読み込めない。QR コードを作る qrcode だけは要るので、landingQr.ts の 1 ファイルに閉じ、
 //     そのファイルだけが qrcode の create を名前を指定して読み込める(qrcode の入口はファイルを書く toFile なども持つため、ほかの名前は落とす)。
+//   - 要求ヘッダーは読めない。middleware が渡す 2 つのヘッダー(アクセス解析を使うかと nonce)だけは要るので、
+//     読み口を landingRequest.ts の 1 ファイルに閉じ、そのファイルだけが next/headers の headers を名前を指定して読み込める。
+//     要求ヘッダーには Cookie や Host も入っているので、そのファイルでも (await headers()).get('決めた名前') 以外の使い方を落とす。
+//   - 外の script は読み込めない。アクセス解析のタグだけは要るので、next/script は LandingAnalytics.tsx の 1 ファイルに閉じ、
+//     そのファイルでも <Script> として描くほかの使い方(別名・再輸出・受け渡し)を落とす。
 //   - Node の組み込みの部品(node:http・node:net・node:child_process・node:fs など。node: を付けない書き方も)は読み込めない。
 //   - 動的 import と require、'use server'(外から呼べる口ができる)は使わない。
 //   - 通信・実行の口になるグローバル(fetch・WebSocket・process・document(Cookie を読める)・globalThis・eval など)は参照できない。
@@ -276,6 +291,10 @@ const landingFiles = [
 const landingOriginFile = "src/components/landing/landingOrigin.ts";
 // QR コードの形を作るファイル。紹介ページのファイルのうち、ここだけが qrcode の create を読み込める
 const landingQrFile = "src/components/landing/landingQr.ts";
+// 要求ヘッダーの読み口。紹介ページのファイルのうち、ここだけが next/headers の headers を読み込める
+const landingRequestFile = "src/components/landing/landingRequest.ts";
+// アクセス解析のタグ。紹介ページのファイルのうち、ここだけが next/script を読み込める
+const landingAnalyticsFile = "src/components/landing/LandingAnalytics.tsx";
 const landingHint =
   "紹介ページ(src/app/page.tsx・landingMetadata.ts・src/components/landing/**)は、データベース・AI・秘密の値・通信に触れないよう、読み込めるものを絞っています。";
 // 読み込みを許す形。正規表現の否定先読みに入れ、どれにも合わないものを落とす
@@ -303,8 +322,9 @@ const landingImportPatterns = (allowedImports) => [
     regex: `^node:|^(${[...new Set(nodeBuiltinNames)].join("|")})(/|$)`,
     message: `${landingHint} Node の組み込みの部品(通信・ファイル・プロセスなど)は読み込めません。`,
   },
+  // 許可の一覧に名指しで足したもの(読み口のファイルだけ)は除く
   {
-    regex: "^next/",
+    regex: `^(?!(${allowedImports.join("|")})$)next/`,
     message: `${landingHint} next の下の階層(next/headers・next/server など。要求の Host や Cookie を読める)は読み込めません。`,
   },
 ];
@@ -349,13 +369,51 @@ const landingOriginSyntax = [
     message: `${landingHint} env と isValidAppOrigin は別名を付けずに読み込んでください。`,
   },
 ];
-function landingRestrictions({ allowAppOrigin = false, allowQrCreate = false } = {}) {
+// 要求ヘッダーの読み口のファイルだけに足す制限: headers は (await headers()).get('決めた名前') の形でだけ使う
+const landingRequestSyntax = [
+  {
+    selector:
+      "Identifier[name='headers']:not(CallExpression[arguments.length=1] > MemberExpression.callee[computed=false][property.name='get'] > AwaitExpression.object > CallExpression.argument[arguments.length=0] > Identifier.callee, ImportSpecifier > Identifier)",
+    message: `${landingHint} headers は (await headers()).get('…') の形でだけ使えます(要求ヘッダーには Cookie や Host もあるため)。`,
+  },
+  {
+    selector: "CallExpression[callee.property.name='get']:not([arguments.0.value=/^(x-nonce|x-landing-analytics)$/])",
+    message: `${landingHint} 読める要求ヘッダーは、middleware が渡す x-nonce と x-landing-analytics だけです(名前は文字のまま書きます)。`,
+  },
+  {
+    selector: "ImportSpecifier[local.name!='headers']",
+    message: `${landingHint} headers は別名を付けずに読み込んでください。`,
+  },
+];
+// アクセス解析のタグのファイルだけに足す制限: next/script は <Script> として描くだけにする
+const landingScriptSyntax = [
+  {
+    selector: "Identifier[name='Script']:not(ImportDefaultSpecifier > Identifier)",
+    message: `${landingHint} Script は <Script> として描くだけにしてください(ほかのファイルへ渡さないため)。`,
+  },
+  {
+    selector: "ImportDeclaration[source.value='next/script'] > ImportDefaultSpecifier[local.name!='Script']",
+    message: `${landingHint} next/script は Script という名前で読み込んでください。`,
+  },
+  {
+    selector: "ExportNamedDeclaration[source.value='next/script']",
+    message: `${landingHint} next/script は再輸出できません。`,
+  },
+];
+function landingRestrictions({
+  allowAppOrigin = false,
+  allowQrCreate = false,
+  allowRequestHeaders = false,
+  allowScript = false,
+} = {}) {
   const ui = uiRestrictions();
   const [, uiImports] = ui["no-restricted-imports"];
   const allowedImports = [
     ...landingAllowedImports,
     ...(allowAppOrigin ? ["@/lib/env", "@/lib/auth/config"] : []),
     ...(allowQrCreate ? ["qrcode"] : []),
+    ...(allowRequestHeaders ? ["next/headers"] : []),
+    ...(allowScript ? ["next/script"] : []),
   ];
   // 公開元 URL の読み口でも、@/lib の 2 つは名前を指定して読み込む(名前空間での読み込みや、ほかの名前は落とす)
   const originPaths = allowAppOrigin
@@ -372,11 +430,31 @@ function landingRestrictions({ allowAppOrigin = false, allowQrCreate = false } =
   const qrPaths = allowQrCreate
     ? [{ name: "qrcode", allowImportNames: ["create"], message: `${landingHint} qrcode から読み込めるのは create だけです。` }]
     : [];
+  // 要求ヘッダーの読み口でも、next/headers は headers だけ(cookies や draftMode は落とす)
+  const headersPaths = allowRequestHeaders
+    ? [
+        {
+          name: "next/headers",
+          allowImportNames: ["headers"],
+          message: `${landingHint} next/headers から読み込めるのは headers だけです。`,
+        },
+      ]
+    : [];
+  // アクセス解析のタグでも、next/script は部品(既定の読み込み)だけ(直接 script を足す関数は落とす)
+  const scriptPaths = allowScript
+    ? [
+        {
+          name: "next/script",
+          allowImportNames: ["default"],
+          message: `${landingHint} next/script から読み込めるのは、既定の Script だけです。`,
+        },
+      ]
+    : [];
   return {
     "no-restricted-imports": [
       "error",
       {
-        paths: [...uiImports.paths, ...originPaths, ...qrPaths],
+        paths: [...uiImports.paths, ...originPaths, ...qrPaths, ...headersPaths, ...scriptPaths],
         patterns: [...uiImports.patterns, ...landingImportPatterns(allowedImports)],
       },
     ],
@@ -384,6 +462,8 @@ function landingRestrictions({ allowAppOrigin = false, allowQrCreate = false } =
       ...ui["no-restricted-syntax"],
       ...landingSyntax,
       ...(allowAppOrigin ? landingOriginSyntax : []),
+      ...(allowRequestHeaders ? landingRequestSyntax : []),
+      ...(allowScript ? landingScriptSyntax : []),
     ],
     "no-restricted-globals": ["error", ...landingRestrictedGlobals],
   };
@@ -499,12 +579,19 @@ const eslintConfig = [
       "react-hooks/rules-of-hooks": "error",
       eqeqeq: ["error", "always", { null: "ignore" }],
       "no-debugger": "error",
+      "no-console": "error",
 
       // warn
       "react-hooks/exhaustive-deps": "warn",
       "@next/next/no-img-element": "warn",
       "import/no-anonymous-default-export": "warn",
-      "no-console": ["warn", { allow: ["warn", "error", "info"] }],
+    },
+  },
+  // 構造化ロガーだけは、stdout への書き込みに失敗したときの逃げ道として console.error を使う
+  {
+    files: ["src/lib/logger.ts"],
+    rules: {
+      "no-console": ["error", { allow: ["error"] }],
     },
   },
   {
@@ -559,6 +646,16 @@ const eslintConfig = [
     files: [landingQrFile],
     rules: landingRestrictions({ allowQrCreate: true }),
   },
+  // 要求ヘッダーの読み口(紹介ページのファイルのうち、ここだけ next/headers の headers を読み込める。紹介ページのブロックより後に置き、後勝ちで置き換える)
+  {
+    files: [landingRequestFile],
+    rules: landingRestrictions({ allowRequestHeaders: true }),
+  },
+  // アクセス解析のタグ(紹介ページのファイルのうち、ここだけ next/script を読み込める。紹介ページのブロックより後に置き、後勝ちで置き換える)
+  {
+    files: [landingAnalyticsFile],
+    rules: landingRestrictions({ allowScript: true }),
+  },
   ...boundaryAllowances.map(({ allow, files }) => ({
     files,
     rules: restrictionsExcept(...allow),
@@ -575,7 +672,6 @@ const eslintConfig = [
       "vitest/valid-expect": "error",
       "vitest/no-identical-title": "error",
       "vitest/no-disabled-tests": "warn",
-      "no-console": "off",
       "@typescript-eslint/no-explicit-any": "warn",
     },
   },

@@ -34,3 +34,7 @@ admin_allowed_emails = ["<ADMIN_EMAIL>"]
 # 先に、親ドメインの所有を、apply を実行する Google アカウントで Search Console に確認しておく。
 # この値を書いても app_origin は変わらない。app_origin は、新しいドメインの動作を確かめた後に直す。
 # custom_domain = "app.example.com"
+
+# 監視アラートの通知先。書かなければ監視を作らない。
+# サイトの停止は独自ドメインを確かめるため、独自ドメインの動作確認が済んでから設定する。
+# alert_email = "<ALERT_EMAIL>"

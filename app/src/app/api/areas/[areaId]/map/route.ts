@@ -13,6 +13,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { declaredBodyExceeds, INVALID_MULTIPART_MESSAGE } from '@/lib/adminInput';
 import { getBlobStore } from '@/lib/blob';
+import { formatError } from '@/lib/chat/errors';
 import { getRepositories } from '@/lib/data';
 import { isValidImageOwnerId, versionedImageKey } from '@/lib/image/keys';
 import {
@@ -22,6 +23,7 @@ import {
   replaceStoredImage,
   withImageTargetLock,
 } from '@/lib/image/upload';
+import { logger } from '@/lib/logger';
 
 type Params = { params: Promise<{ areaId: string }> };
 
@@ -31,7 +33,10 @@ const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 const MAX_REQUEST_BYTES = MAX_BYTES + 1024 * 1024;
 /** 大きさの上限を超えたときの文言。 */
 const TOO_LARGE_MESSAGE = `ファイルサイズは ${MAX_BYTES / 1024 / 1024}MB 以下にしてください`;
-const LOG_PREFIX = '[areas:[id]:map:POST]';
+const LOG_SOURCE = 'areas:[id]:map:POST';
+
+/** 警告のログに載せる、失敗の文言。 */
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export async function POST(request: NextRequest, { params }: Params) {
   try {
@@ -57,7 +62,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     try {
       formData = await request.formData();
     } catch (error) {
-      console.warn(`${LOG_PREFIX} invalid multipart body:`, error);
+      await logger.warn({ event: 'areas.map_invalid_body', error: messageOf(error) });
       return NextResponse.json({ success: false, error: INVALID_MULTIPART_MESSAGE }, { status: 400 });
     }
     const file = formData.get('file');
@@ -76,7 +81,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     }
 
     // WebP に変換する（画像として読めないものは 400、変換の失敗は 500。元の形式では保存しない）
-    const converted = await convertForUpload(new Uint8Array(await file.arrayBuffer()), 'map', LOG_PREFIX);
+    const converted = await convertForUpload(new Uint8Array(await file.arrayBuffer()), 'map', LOG_SOURCE);
     if (!converted.ok) {
       return NextResponse.json({ success: false, error: converted.error }, { status: converted.status });
     }
@@ -101,7 +106,7 @@ export async function POST(request: NextRequest, { params }: Params) {
             mapImagePath: objectPath,
             mapAspectRatio: image.width / image.height,
           }),
-        logPrefix: LOG_PREFIX,
+        logSource: LOG_SOURCE,
       });
     });
     // 変換している間にエリアが消された
@@ -111,10 +116,10 @@ export async function POST(request: NextRequest, { params }: Params) {
     return NextResponse.json({ success: true, area: updated });
   } catch (error) {
     if (isImageBusyError(error)) {
-      console.warn(`${LOG_PREFIX} busy:`, error);
+      await logger.warn({ event: 'areas.map_busy', error: messageOf(error) });
       return NextResponse.json({ success: false, error: IMAGE_BUSY_MESSAGE }, { status: 503 });
     }
-    console.error(`${LOG_PREFIX} error:`, error);
+    await logger.error({ event: 'areas.map_upload_failed', error: formatError(error) });
     return NextResponse.json({ success: false, error: 'failed to upload map image' }, { status: 500 });
   }
 }

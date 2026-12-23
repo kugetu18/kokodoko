@@ -1,6 +1,7 @@
 // チャット API（route と lib/chat の各モジュール）で共有する型定義。
 // 副作用や外部ライブラリへの依存を持たない。
 import type { Position } from '@/lib/types';
+import type { QuestionKind } from './questionKind';
 
 /** LLM への指示文に使う現在地。値は必ずサーバーが読み込んだアンカーから取る。 */
 export interface AnchorContext {
@@ -42,6 +43,8 @@ export interface HydratedSpotPayload {
 export interface Stage1Result {
   spotIds: string[];
   needsKnowledge: boolean;
+  /** 質問の種類。ログの集計にだけ使い、Stage2 には渡さない。 */
+  questionKind: QuestionKind;
 }
 
 export interface AiSpotMention {

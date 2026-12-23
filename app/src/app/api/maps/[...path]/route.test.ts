@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { captureLogs } from '@/lib/auth/testing';
 import { __setBlobStoreForTest } from '@/lib/blob';
 import { createMemoryBlobStore } from '@/lib/blob/memory';
 import { GET } from './route';
@@ -119,6 +120,7 @@ describe('GET /api/maps/[...path]', () => {
     });
 
     it('保存先が失敗したときの 500 にも、長いキャッシュを付けない', async () => {
+      captureLogs();
       const store = createMemoryBlobStore();
       store.openStream = async () => {
         throw new Error('boom');
@@ -174,6 +176,7 @@ describe('GET /api/maps/[...path]', () => {
   });
 
   it('BlobStore が失敗したら 500', async () => {
+    const logs = captureLogs();
     const store = createMemoryBlobStore();
     store.openStream = async () => {
       throw new Error('boom');
@@ -181,5 +184,8 @@ describe('GET /api/maps/[...path]', () => {
     __setBlobStoreForTest(store);
     const res = await call('areas', 'area_1', `${VERSION}.webp`);
     expect(res.status).toBe(500);
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'maps.proxy_failed', error: expect.objectContaining({ message: 'boom' }) }),
+    ]);
   });
 });

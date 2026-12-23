@@ -27,6 +27,7 @@
  */
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -171,6 +172,14 @@ export function useMapGesture(options: UseMapGestureOptions = {}): UseMapGesture
   // useCallback の deps を増やさないよう options は ref に保持する
   const optionsRef = useRef(options);
   optionsRef.current = options;
+
+  // 画面が消えた後に onTap を呼ばないよう、次のタップを待っているタイマーを消す
+  useEffect(
+    () => () => {
+      if (pendingTapTimerRef.current) clearTimeout(pendingTapTimerRef.current);
+    },
+    []
+  );
 
   // 未設定だけでなく 0・NaN・無限大も既定の 4:3 にそろえ、描画と同じ縦横比で計算する
   const mapAspectRatio = resolveMapAspectRatio(options.mapAspectRatio);

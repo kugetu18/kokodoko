@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureLogs } from '@/lib/auth/testing';
 import { createMemoryBlobStore } from '@/lib/blob/memory';
 import {
   ImageConversionBusyError,
@@ -58,9 +59,10 @@ function record(initial: string | undefined) {
   };
 }
 
+let logs: ReturnType<typeof captureLogs>;
+
 beforeEach(() => {
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  logs = captureLogs();
 });
 
 afterEach(() => {
@@ -86,7 +88,7 @@ describe('convertForUpload', () => {
       status: 400,
       error: 'ファイルの中身が PNG / JPEG / WebP の画像ではありません',
     });
-    expect(console.error).not.toHaveBeenCalled();
+    expect(logs).toEqual([]);
   });
 
   it('壊れた画像は 400 で、内部の詳細を含めない', async () => {
@@ -102,18 +104,45 @@ describe('convertForUpload', () => {
     vi.mocked(convertImage).mockRejectedValueOnce(busy);
     const result = await convertForUpload(Buffer.from('x'), 'map', LOG);
     expect(result).toEqual({ ok: false, status: 503, error: IMAGE_BUSY_MESSAGE });
-    expect(console.warn).toHaveBeenCalledWith(`${LOG} image conversion queue is busy:`, busy);
+    expect(logs).toEqual([
+      {
+        severity: 'WARNING',
+        message: 'image.conversion_busy',
+        event: 'image.conversion_busy',
+        source: LOG,
+        error: busy.message,
+      },
+    ]);
   });
 
   // サーバー側の失敗は 500 の固定の文言で、詳細はログにだけ出す
   it.each([
-    ['時間切れ', new ImageConversionTimeoutError(new Error('timeout: 10% complete'))],
-    ['想定外の失敗', new Error('unexpected internal detail')],
-  ])('%s は 500 の固定の文言', async (_label, failure) => {
+    [
+      '時間切れ',
+      new ImageConversionTimeoutError(new Error('timeout: 10% complete')),
+      expect.objectContaining({ message: 'timeout: 10% complete' }),
+    ],
+    ['想定外の失敗', new Error('unexpected internal detail'), undefined],
+  ])('%s は 500 の固定の文言', async (_label, failure, loggedCause) => {
     vi.mocked(convertImage).mockRejectedValueOnce(failure);
     const result = await convertForUpload(Buffer.from('x'), 'map', LOG);
     expect(result).toEqual({ ok: false, status: 500, error: IMAGE_CONVERSION_FAILED_MESSAGE });
-    expect(console.error).toHaveBeenCalledWith(`${LOG} image conversion failed:`, failure);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      severity: 'ERROR',
+      event: 'image.conversion_failed',
+      source: LOG,
+      error: { name: failure.name, message: failure.message, stack: expect.any(String) },
+    });
+    // 失敗の元の例外は、空のオブジェクトにならず、文言まで残る
+    expect((logs[0].error as { cause?: unknown }).cause).toEqual(loggedCause);
+  });
+
+  it('Error でない失敗も、内容を残して 500 にする', async () => {
+    vi.mocked(convertImage).mockRejectedValueOnce('raw failure');
+    const result = await convertForUpload(Buffer.from('x'), 'map', LOG);
+    expect(result).toMatchObject({ ok: false, status: 500 });
+    expect(logs[0]).toMatchObject({ event: 'image.conversion_failed', error: { raw: 'raw failure' } });
   });
 });
 
@@ -202,7 +231,7 @@ describe('deleteImageUnlessReferenced', () => {
       blobs,
       key: 'areas/a1/old.webp',
       readCurrentKey: async () => 'areas/a1/new.webp',
-      logPrefix: LOG,
+      logSource: LOG,
       what: 'previous image',
     });
     expect(blobs.keys()).toEqual(['areas/a2/other.webp']);
@@ -215,14 +244,20 @@ describe('deleteImageUnlessReferenced', () => {
       blobs,
       key: 'areas/a1/old.webp',
       readCurrentKey: async () => 'areas/a1/old.webp',
-      logPrefix: LOG,
+      logSource: LOG,
       what: 'previous image',
     });
     expect(blobs.keys()).toContain('areas/a1/old.webp');
-    expect(console.warn).toHaveBeenCalledWith(
-      `${LOG} kept previous image because the record refers to it:`,
-      'areas/a1/old.webp',
-    );
+    expect(logs).toEqual([
+      expect.objectContaining({
+        severity: 'WARNING',
+        event: 'image.delete_skipped',
+        source: LOG,
+        reason: 'still_referenced',
+        target: 'previous image',
+        key: 'areas/a1/old.webp',
+      }),
+    ]);
   });
 
   // 記録を読み直せなければ、使われているかもしれないので消さない
@@ -235,15 +270,21 @@ describe('deleteImageUnlessReferenced', () => {
       readCurrentKey: async () => {
         throw failure;
       },
-      logPrefix: LOG,
+      logSource: LOG,
       what: 'previous image',
     });
     expect(blobs.keys()).toContain('areas/a1/old.webp');
-    expect(console.warn).toHaveBeenCalledWith(
-      `${LOG} kept previous image because the record could not be re-read:`,
-      'areas/a1/old.webp',
-      failure,
-    );
+    expect(logs).toEqual([
+      expect.objectContaining({
+        severity: 'WARNING',
+        event: 'image.delete_skipped',
+        source: LOG,
+        reason: 'reread_failed',
+        target: 'previous image',
+        key: 'areas/a1/old.webp',
+        error: 'db down',
+      }),
+    ]);
   });
 
   it('削除に失敗したらログに残す（失敗を投げない）', async () => {
@@ -253,10 +294,32 @@ describe('deleteImageUnlessReferenced', () => {
       blobs,
       key: 'areas/a1/old.webp',
       readCurrentKey: async () => undefined,
-      logPrefix: LOG,
+      logSource: LOG,
       what: 'previous image',
     });
-    expect(console.warn).toHaveBeenCalledWith(`${LOG} failed to delete previous image:`, expect.any(Error));
+    expect(logs).toEqual([
+      expect.objectContaining({
+        severity: 'WARNING',
+        event: 'image.delete_failed',
+        source: LOG,
+        target: 'previous image',
+        key: 'areas/a1/old.webp',
+        error: 'delete failed',
+      }),
+    ]);
+  });
+
+  it('Error でない削除の失敗も、内容を残す', async () => {
+    const blobs = store();
+    vi.spyOn(blobs, 'delete').mockRejectedValueOnce('raw failure');
+    await deleteImageUnlessReferenced({
+      blobs,
+      key: 'areas/a1/old.webp',
+      readCurrentKey: async () => undefined,
+      logSource: LOG,
+      what: 'previous image',
+    });
+    expect(logs).toEqual([expect.objectContaining({ event: 'image.delete_failed', error: 'raw failure' })]);
   });
 });
 
@@ -284,7 +347,7 @@ describe('replaceStoredImage', () => {
         db.set('areas/a1/new.webp');
         return 'updated';
       },
-      logPrefix: LOG,
+      logSource: LOG,
     });
     expect(result).toBe('updated');
     expect(order).toEqual(['put', 'commit', 'delete areas/a1/old.webp']);
@@ -304,7 +367,7 @@ describe('replaceStoredImage', () => {
       previousKey: 'areas/a1/old.webp',
       readCurrentKey: db.read,
       commit: async () => db.set('areas/a1/new.webp'),
-      logPrefix: LOG,
+      logSource: LOG,
     });
     expect(blobs.keys()).toEqual(['areas/a1/new.webp', 'areas/a2/other.webp']);
   });
@@ -321,7 +384,7 @@ describe('replaceStoredImage', () => {
       previousKey: undefined,
       readCurrentKey: db.read,
       commit: async () => db.set('areas/a3/new.webp'),
-      logPrefix: LOG,
+      logSource: LOG,
     });
     expect(del).not.toHaveBeenCalled();
   });
@@ -338,7 +401,7 @@ describe('replaceStoredImage', () => {
       previousKey: 'areas/a1/old.webp',
       readCurrentKey: db.read,
       commit: async () => undefined,
-      logPrefix: LOG,
+      logSource: LOG,
     });
     expect(del).not.toHaveBeenCalled();
     expect(blobs.keys()).toContain('areas/a1/old.webp');
@@ -357,7 +420,7 @@ describe('replaceStoredImage', () => {
         previousKey: 'areas/a1/old.webp',
         readCurrentKey: async () => 'areas/a1/old.webp',
         commit,
-        logPrefix: LOG,
+        logSource: LOG,
       }),
     ).rejects.toThrow('put failed');
     expect(commit).not.toHaveBeenCalled();
@@ -377,7 +440,7 @@ describe('replaceStoredImage', () => {
         commit: async () => {
           throw new Error('db failed');
         },
-        logPrefix: LOG,
+        logSource: LOG,
       }),
     ).rejects.toThrow('db failed');
     expect(blobs.keys()).toEqual(['areas/a1/old.webp', 'areas/a2/other.webp']);
@@ -397,7 +460,7 @@ describe('replaceStoredImage', () => {
         commit: async () => {
           throw new Error('db failed');
         },
-        logPrefix: LOG,
+        logSource: LOG,
       }),
     ).rejects.toThrow('db failed');
     expect(del).not.toHaveBeenCalled();
@@ -417,13 +480,18 @@ describe('replaceStoredImage', () => {
         commit: async () => {
           throw new Error('db failed');
         },
-        logPrefix: LOG,
+        logSource: LOG,
       }),
     ).rejects.toThrow('db failed');
-    expect(console.warn).toHaveBeenCalledWith(
-      `${LOG} failed to delete the new image after the record update failed:`,
-      expect.any(Error),
-    );
+    expect(logs).toEqual([
+      expect.objectContaining({
+        event: 'image.delete_failed',
+        source: LOG,
+        target: 'the new image after the record update failed',
+        key: 'areas/a1/new.webp',
+        error: 'delete failed',
+      }),
+    ]);
   });
 
   // 古い画像の削除の失敗はログに残すだけで、成功として結果を返す
@@ -437,10 +505,18 @@ describe('replaceStoredImage', () => {
       previousKey: 'areas/a1/old.webp',
       readCurrentKey: async () => 'areas/a1/new.webp',
       commit: async () => 'updated',
-      logPrefix: LOG,
+      logSource: LOG,
     });
     expect(result).toBe('updated');
-    expect(console.warn).toHaveBeenCalledWith(`${LOG} failed to delete previous image:`, expect.any(Error));
+    expect(logs).toEqual([
+      expect.objectContaining({
+        event: 'image.delete_failed',
+        source: LOG,
+        target: 'previous image',
+        key: 'areas/a1/old.webp',
+        error: 'delete failed',
+      }),
+    ]);
   });
 
   // 競合 1：同じ中身（同じキー K）の 2 つの登録。B は A より前に記録を読んだので「前の画像」は K0。
@@ -457,7 +533,7 @@ describe('replaceStoredImage', () => {
       previousKey: 'areas/a1/old.webp',
       readCurrentKey: db.read,
       commit: async () => db.set(key),
-      logPrefix: LOG,
+      logSource: LOG,
     });
     // B：古い「前の画像」を持ったまま、記録の更新に失敗する
     await expect(
@@ -470,7 +546,7 @@ describe('replaceStoredImage', () => {
         commit: async () => {
           throw new Error('db failed');
         },
-        logPrefix: LOG,
+        logSource: LOG,
       }),
     ).rejects.toThrow('db failed');
     expect(db.state.key).toBe(key);
@@ -492,7 +568,7 @@ describe('replaceStoredImage', () => {
         // A が古い画像を消す前に、B の登録（K0 に戻す）が記録の更新まで終わる
         db.set('areas/a1/k0.webp');
       },
-      logPrefix: LOG,
+      logSource: LOG,
     });
     expect(db.state.key).toBe('areas/a1/k0.webp');
     expect(blobs.keys()).toContain('areas/a1/k0.webp');

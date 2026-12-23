@@ -15,6 +15,7 @@ Web アプリ kokodoko を動かす GCP 環境を Terraform で定義する。�
 | `secrets.tf` | 管理画面の Google ログイン用シークレット 2 つ（入れ物だけ）と、実行用サービスアカウントへの読み取り権限 |
 | `scheduler.tf` | 5 分おきに `/api/health` を叩くウォームアップ |
 | `domain_mapping.tf` | 独自ドメインの割り当て（Cloud Run のドメインマッピング）。`custom_domain` を書いたときだけ作る。手順は「独自ドメインの割り当て」 |
+| `monitoring.tf` | 監視アラート。`alert_email` を書くと、メールの通知先とチャットの上限超えのアラートを作り、`custom_domain` も書いているときだけ、稼働時間チェックとサイト停止のアラートを足す。手順は「監視アラート」 |
 | `github_deploy.tf` | GitHub Actions からデプロイするための受け口（Workload Identity 連携とデプロイ用サービスアカウント）。デプロイのワークフローそのものは、このリポジトリに含まれない |
 
 リージョンは既定で `asia-northeast1`。Cloud Run のコンテナイメージは、初回だけ仮のイメージ（hello）で作る。アプリのイメージへの差し替えは Terraform の外で行い（手元からの手順は「初回のデプロイ（手元から）」）、Terraform はイメージの変更を追わない。
@@ -72,6 +73,7 @@ Web アプリ kokodoko を動かす GCP 環境を Terraform で定義する。�
    - GitHub Actions からデプロイしない場合も、上の 3 つは必須（Workload Identity 連携の受け口を作るために使う）。自分のリポジトリの値を入れればよい
    - `app_origin`・`admin_oauth_client_id`・`admin_allowed_emails`：管理画面の Google ログイン用。手順 2 で決めた `app_origin` と、控えたクライアント ID を書く
    - `custom_domain`（任意）：独自ドメインを Cloud Run に割り当てるときだけ書く。初回の適用では書かず、アプリが動いた後に「独自ドメインの割り当て」の手順で足すほうが安全
+   - `alert_email`（任意）：監視アラートの通知先のメールアドレス。書くと、通知先とチャットの上限超えのアラートを作り、`custom_domain` も書いているときだけ、稼働時間チェックとサイト停止のアラートを足す。未設定なら監視は作らない。初回の適用では書かず、独自ドメインの動作確認が済んだ後に「監視アラート」の手順で足す
    - デプロイを受け付けるのは、`github_repository` のリポジトリの `main` ブランチからの実行だけ
 
 4. 状態ファイル用のバケットを手で作る（Terraform の管理外）。
@@ -407,6 +409,86 @@ Cloud Run のドメインマッピングで、独自ドメイン（例: `app.exa
 - 割り当てそのものは、残しておいてよい。外すときは、`custom_domain` の行を消して（または `null` にして）`terraform plan` し、割り当ての削除 1 件だけであることを確かめてから適用する。そのあと、DNS に登録したレコードも消す。
 
 `plan` で、書いていない注釈（annotations）の差分が出たときは、適用せずに内容を確かめる。この資源の注釈は、設定に書いたものだけを Terraform が管理する作りなので、書かなければ差分は出ない見込み（手元では確かめていない）。
+
+## 監視アラート
+
+サイトの停止と、チャットの 1 日の上限超えを、メールで知らせる。`monitoring.tf` が、変数 `alert_email` を書いたときだけ作る（未設定なら作らない）。サイトの停止の監視（稼働時間チェックとアラート）は、`custom_domain` も書いているときだけ作る。設定の手順（`plan` が追加 5 件・変更 0 件・削除 0 件で、適用後の `plan` に差分がないこと）と、鳴ることの確かめ方（サイトの停止の発生と復旧のメール、チャットの上限超えのメール）は、実行して確かめた。「戻し方」は、実行して確かめていない。
+
+見ているもの：
+
+- サイトの停止：独自ドメインの `/api/health` を、5 分おきに 3 拠点から確認する。2 拠点以上の失敗が 10 分続くと通知し、復旧したときにも通知する。停止から通知まで、約 12〜17 分。
+- チャットの 1 日の上限超え：全体の 1 日の上限を超えた質問が来たときのログに反応する。通知は 1 時間に 1 通まで。1 人あたりの上限は対象外。
+
+先に知っておくこと。
+
+- Firestore・AI・管理画面だけの故障では鳴らない（`/api/health` は、これらに触れない）。
+- ウォームアップの Cloud Scheduler（`scheduler.tf`）は残る。`run.app` の URL を叩いてインスタンスを温める役割で、通知はしない。
+- チャットの全体の上限を 0 にして止める運用をすると、質問が来るたびに上限超えのアラートが鳴る（通知は 1 時間に 1 通まで）。
+- 通知先がグループのメールアドレスの場合は、`alerting-noreply@google.com` からの受信を許可する。
+- メールの通知先に、確認の手続きは要らなかった（作ってすぐに届いた）。
+- 模擬のログ（「鳴ることの確かめ方」）で開いたアラートは、1 日たつと自動で閉じる。
+
+手順：
+
+1. 独自ドメインの動作確認（「独自ドメインの割り当て」）が済んでから、`terraform.tfvars` に `alert_email` を書く。
+
+   ```hcl
+   alert_email = "<ALERT_EMAIL>"
+   ```
+
+2. `terraform plan` で、追加 5 件・変更 0 件・削除 0 件であることと、Cloud Run のサービスに差分がないことを確かめる。追加の内訳は、`monitoring.googleapis.com` の有効化、通知先（`google_monitoring_notification_channel.email`）、稼働時間チェック（`google_monitoring_uptime_check_config.site`）、アラート 2 つ（`google_monitoring_alert_policy.site_down` と `google_monitoring_alert_policy.chat_daily_limit`）。`monitoring.googleapis.com` の有効化がすでに Terraform の状態にある場合（この構成で初回の手順から進めた場合など）は、追加は 4 件になる。
+
+   ```sh
+   terraform plan
+   ```
+
+3. 適用する。API の有効化の直後に失敗したときは、数分待ってもう一度実行する。
+
+   ```sh
+   terraform apply
+   ```
+
+4. もう一度 `terraform plan` して、差分がないことを確かめる。
+
+鳴ることの確かめ方：
+
+- サイトの停止
+  1. `monitoring.tf` の `google_monitoring_uptime_check_config.site` で、期待する文字列（`content_matchers`）を存在しない値に書き換える（確認のためだけの変更。コミットしない）。`terraform plan` で、稼働時間チェックが作り直しではなく、その場での更新（`update in-place`）であることを確かめてから、`terraform apply` する。作り直しと出たら、適用しない。試験のあいだは、本物の停止を検知できない。
+  2. メールが届くことを確かめる。実際に試したときは、失敗が始まってから約 11 分で届いた。適用の直後の 1 巡は、変更が行き渡る前で成功することがあり、その場合は、適用からメールまでが長くなる（実際に試したときは、適用から約 16 分だった）。
+  3. 元の値に戻して `terraform apply` し、復旧のメールが届くことも確かめる。実際に試したときは、稼働時間チェックが成功に戻ってから約 1〜2 分で届いた。
+- チャットの 1 日の上限超え
+  1. Google Cloud コンソールの Logs Explorer で、次のフィルタ（`google_monitoring_alert_policy.chat_daily_limit` の条件と同じ）を実行し、構文のエラーにならないことを確かめる。
+
+     ```text
+     resource.type="cloud_run_revision"
+     resource.labels.service_name="kokodoko"
+     jsonPayload.event="chat.rate_limited"
+     jsonPayload.scope="global_daily"
+     ```
+
+  2. 模擬のログを 1 件書く。`location` は既定のリージョンで、`region` を変えている場合はその値にする。`revision_name` は試験用の名前でよい。
+
+     ```sh
+     gcloud logging write kokodoko-alert-test \
+       '{"event":"chat.rate_limited","scope":"global_daily"}' \
+       --project=<PROJECT_ID> \
+       --payload-type=json \
+       --monitored-resource-type=cloud_run_revision \
+       --monitored-resource-labels=project_id=<PROJECT_ID>,service_name=kokodoko,revision_name=kokodoko-alert-test,location=asia-northeast1,configuration_name=kokodoko
+     ```
+
+  3. メールが届くことを確かめる。実際に試したときは、ログを書いてから約 2 分で届いた。
+
+戻し方：
+
+- `terraform.tfvars` の `alert_email` の行を消して `terraform plan` し、削除 4 件（`google_monitoring_notification_channel.email`、`google_monitoring_uptime_check_config.site`、`google_monitoring_alert_policy.site_down`、`google_monitoring_alert_policy.chat_daily_limit`）だけであることを確かめてから適用する。`monitoring.googleapis.com` は有効のまま残る。
+
+費用：
+
+- 稼働時間チェックは、月 100 万回の実行まで無料（5 分間隔・3 拠点で月約 2 万 7 千回）。
+- 東京からの下り通信が、ごくわずかに増える。
+- サイトの停止のアラートは、課金の対象外。
+- チャットの上限超えのアラート（ログに一致したら通知するアラート）は、Google Cloud のアラートの課金が始まると（早くて 2027-09-01）、月 $0.35 の対象になる。開始の 90 日前と 30 日前に通知が来るので、そのとき続けるかを決める。
 
 ## GitHub Actions の設定
 

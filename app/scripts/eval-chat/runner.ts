@@ -1,5 +1,5 @@
 // 評価の実行器。app/src/app/api/chat/route.ts の POST を直接呼ぶ（本番と同じ経路を測るため）。
-// データ・ファイル・ナレッジ検索は memory の偽実装、LLM は getLlmProvider() を記録用に包んで差し込む。
+// データ・ファイルは memory の偽実装、ナレッジ検索は問題が持つ文書だけを返す偽実装、LLM は getLlmProvider() を記録用に包んで差し込む。
 import { NextRequest } from 'next/server';
 import { POST } from '@/app/api/chat/route';
 import { __setBlobStoreForTest } from '@/lib/blob';
@@ -11,7 +11,8 @@ import { __setLlmProviderForTest, getLlmProvider } from '@/lib/llm';
 import type { LlmProvider } from '@/lib/llm/types';
 import { __setKnowledgeSearchForTest } from '@/lib/search';
 import { createMemoryKnowledgeSearch } from '@/lib/search/memory';
-import { generateDataset, type EvalDataset } from './dataset';
+import type { KnowledgeSearch } from '@/lib/search/types';
+import { AREA_ID, generateDataset, type EvalDataset } from './dataset';
 import { createOracleFakeProvider, type RunnerMeta } from './fakeProvider';
 import {
   aggregate,
@@ -24,13 +25,33 @@ import {
 } from './grade';
 import { expectationFor, type Expectation } from './groundTruth';
 import { resolvePrice, type ResolvedPrice } from './prices';
-import { eligibleQuestions, generateQuestions, questionsHash, selectQuestions, type EvalQuestion } from './questions';
+import { GROUNDED_KNOWLEDGE, eligibleQuestions, generateQuestions, questionsHash, selectQuestions, type EvalQuestion } from './questions';
 import { createRateLimiter, type RateLimiter } from './rateLimiter';
 import { createRecordingProvider, currentCallContext, withCallContext, type RecordedCall } from './recordingProvider';
 import { formatStartLine, type RunConfig } from './runConfig';
 
 /** 評価で入れておく、受付がオンの切り替えの文書（期限と全体の 1 日の上限は事実上なし）。 */
 const EVAL_CHAT_CONTROL = { enabledUntil: Number.MAX_SAFE_INTEGER, dailyLimit: Number.MAX_SAFE_INTEGER };
+
+/** 問題が持つナレッジを検索に当てるときの関連度（どのしきい値でも足切りされない値）。 */
+const EVAL_KNOWLEDGE_SCORE = 1;
+
+/** 問題のナレッジの本文を置くキー。 */
+const knowledgeKey = (docId: string) => `knowledge/${AREA_ID}/${docId}.txt`;
+
+/**
+ * 問題が持つナレッジだけを返す検索。文書はデータに全部入れておくが、ナレッジを持たない問題では 1 件も当たらないので、
+ * それらの問題の AI への入力は、文書を足す前と変わらない。検索のほかの操作は評価で使わない。
+ */
+function createQuestionKnowledgeSearch(base: KnowledgeSearch): KnowledgeSearch {
+  return {
+    ...base,
+    async search(query) {
+      const docs = currentCallContext<RunnerMeta>()?.meta?.question.knowledge ?? [];
+      return docs.slice(0, query.limit).map((d) => ({ docId: d.docId, score: EVAL_KNOWLEDGE_SCORE }));
+    },
+  };
+}
 
 /** 再実行する例外の分類（SDK の再試行の後も残ったもの）。ほかに HTTP 5xx と接続エラーも再実行する（isRetryableCall）。 */
 const RETRYABLE_KINDS = new Set(['rate_limit', 'overloaded', 'timeout']);
@@ -102,6 +123,16 @@ function isRetryable(calls: readonly RecordedCall[]): boolean {
   return calls.some(isRetryableCall);
 }
 
+/** AI に渡しうるデータの文（ナレッジは問題ごとに違うので、採点のときに問題から足す）。 */
+export function factSourceTexts(dataset: EvalDataset): string[] {
+  return [
+    ...dataset.spots.flatMap((s) => [s.name, ...s.labels, s.description]),
+    ...dataset.anchors.map((a) => a.label),
+    dataset.area.name,
+    dataset.area.fallbackMessage ?? '',
+  ];
+}
+
 export async function runEval(config: RunConfig, deps: RunnerDeps = {}): Promise<RunResult> {
   const env = deps.env ?? process.env;
   const progress = deps.progress ?? (() => undefined);
@@ -152,7 +183,14 @@ export async function runEval(config: RunConfig, deps: RunnerDeps = {}): Promise
       __setLlmProviderForTest(null);
       inner = getLlmProvider();
     }
-    const blobs = createMemoryBlobStore({});
+    const blobs = createMemoryBlobStore(
+      Object.fromEntries(
+        GROUNDED_KNOWLEDGE.map((d) => [
+          knowledgeKey(d.docId),
+          { body: `${d.title}\n\n${d.body}\n`, contentType: 'text/plain; charset=utf-8' },
+        ]),
+      ),
+    );
     // チャットの受付は既定でオフ（管理画面でオンにするまで 503）なので、評価ではオンの状態を入れておく。
     // 期限はずっと先、全体の 1 日の上限は問題数より十分大きくして、評価の途中で受付に断られないようにする
     // （受付の切り替えと上限は評価で測るものではない）。評価の要求は Cookie を付けないので、毎回新しい来館者として
@@ -162,11 +200,19 @@ export async function runEval(config: RunConfig, deps: RunnerDeps = {}): Promise
         areas: [dataset.area],
         spots: dataset.spots,
         anchorPoints: dataset.anchors,
+        knowledgeDocs: GROUNDED_KNOWLEDGE.map((d) => ({
+          id: d.docId,
+          title: d.title,
+          gcsPath: knowledgeKey(d.docId),
+          areaId: AREA_ID,
+          syncStatus: 'synced',
+          createdAt: 1,
+        })),
         chatControl: EVAL_CHAT_CONTROL,
       }),
     );
     __setBlobStoreForTest(blobs);
-    __setKnowledgeSearchForTest(createMemoryKnowledgeSearch([], { getBlobStore: () => blobs }));
+    __setKnowledgeSearchForTest(createQuestionKnowledgeSearch(createMemoryKnowledgeSearch([], { getBlobStore: () => blobs })));
     __setLlmProviderForTest(createRecordingProvider(inner));
   } catch (error) {
     restore();
@@ -278,6 +324,7 @@ export async function runEval(config: RunConfig, deps: RunnerDeps = {}): Promise
     properNames: dataset.properNames,
     fallbackMessage: dataset.area.fallbackMessage,
     spotNames: new Map(dataset.spots.map((s) => [s.id, s.name])),
+    factSourceTexts: factSourceTexts(dataset),
   };
   const grades = plainRecords.map((r) =>
     gradeChat(r, questionById.get(r.questionId) as EvalQuestion, expectations.get(r.questionId) as Expectation, context),

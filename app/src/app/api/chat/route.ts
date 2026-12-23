@@ -15,7 +15,7 @@
  *   応答にはすべて Cache-Control: no-store を付ける。
  *
  *   [Promise.all で並走起動]
- *     Stage1     : 軽量全スポット（id/name/labels/distance）+ 質問 → { spotIds, needsKnowledge }
+ *     Stage1     : 軽量全スポット（id/name/labels/distance）+ 質問 → { spotIds, needsKnowledge, questionKind }
  *     ナレッジ検索: 質問 + areaId → KnowledgeHit[]（relevance score 付き）
  *           │              │
  *           └─────┬────────┘
@@ -24,6 +24,9 @@
  *                 ▼
  *   Stage2     : 選択スポット（説明文込み）+ ナレッジ本文（足切り後）+ needsKnowledge ヒント
  *               → { text, spots[{id,name}] }
+ *                 ▼
+ *   サーバー後処理: 答えの目印と内部の番号を登録名に置き換え、ピンを決めた後、渡したデータに無い
+ *                時刻・金額・「無料」を含む文を外して、確かな情報が無いことを伝える文に差し替える
  *
  *   [応答時間の上限]（数値と組み立ては lib/chat/constants.ts の CHAT_DEADLINE_MS の注記）
  *     要求の受け取りから CHAT_DEADLINE_MS で期限を切り、エリア・スポット・アンカーの読み込み、
@@ -33,8 +36,8 @@
  *     止まったときに Cloud Run の 504 になりログも出ないことは、同じ注記に書いてある）。
  *
  *   [所要時間のログ] 受け付けた後の成功・失敗（500）・時間切れのたびに chat.timing を 1 件出す（404 には出さない）。
- *     項目は outcome と、測れた段階の `${段階}Ms`、全体の totalMs。運用画面が読む chat.answer_generated の形を
- *     変えないため、別のイベントにする。
+ *     項目は outcome と、測れた段階の `${段階}Ms`、全体の totalMs。運用画面が読む chat.answer_generated に
+ *     所要時間の項目を混ぜないため、そちらには足さず、別のイベントに出す。
  *
  * Function Calling は廃止。AI に検索ツールを選ばせる構造を取り除いた。
  * LLM 呼び出しは常に 2 回（Stage1 / Stage2）で固定。
@@ -51,6 +54,7 @@ import { logger } from '@/lib/logger';
 import { type AnchorPoint, type Area, type Spot } from '@/lib/types';
 import {
   CHAT_DEADLINE_MS,
+  FACT_CHECK_MODE,
   MAX_MESSAGE_LENGTH,
   MAX_STAGE1_OUTPUT_TOKENS,
   MAX_STAGE2_OUTPUT_TOKENS,
@@ -62,6 +66,8 @@ import {
 import { resolveAnchor } from '@/lib/chat/anchor';
 import { formatError } from '@/lib/chat/errors';
 import { attachLocationHints } from '@/lib/chat/geometry';
+import { checkAnswerFacts } from '@/lib/chat/groundedFacts';
+import { replaceInternalIds } from '@/lib/chat/internalIds';
 import {
   filterByRelevance,
   searchKnowledgeForArea,
@@ -69,7 +75,7 @@ import {
   type KnowledgeTiming,
 } from '@/lib/chat/knowledge';
 import { STAGE1_SCHEMA, STAGE2_SCHEMA, parseStage1, parseStage2 } from '@/lib/chat/parse';
-import { filterValidSpotIds, splitFallbackFromSpotIds } from '@/lib/chat/pins';
+import { filterValidSpotIds, pinsAfterReplacement, splitFallbackFromSpotIds } from '@/lib/chat/pins';
 import { isValidAreaId, readChatBody } from '@/lib/chat/request';
 import { admitChatRequest } from '@/lib/chat/admission';
 import { checkChatBodySize, checkChatBurstLimit } from '@/lib/chat/requestGuard';
@@ -96,6 +102,7 @@ import {
   collectLabels,
   toHydratedSpot,
 } from '@/lib/chat/prompts';
+import type { QuestionKind } from '@/lib/chat/questionKind';
 import { detectQuestionLanguage } from '@/lib/chat/questionLanguage';
 import { resolveSpotMarkers, spotMentionsFromMarkers, usesSpotMarkers } from '@/lib/chat/spotMarkers';
 import type { TokenPrices } from '@/lib/chat/types';
@@ -303,6 +310,8 @@ async function handleChat(
     const selectedSpotIds = (stage1?.spotIds ?? []).filter((id) => validSpotIds.has(id));
     // needsKnowledge は Stage2 への抑制ヒントとして使用（発火制御には使わない）。
     const needsKnowledge = stage1?.needsKnowledge ?? false;
+    // 質問の種類はログの集計にだけ使う。Stage1 の答えが読めなくても項目が欠けないよう、必ず文字列にする。
+    const questionKind: QuestionKind = stage1?.questionKind ?? 'unknown';
 
     await logger.info({
       event: 'chat.stage1',
@@ -310,6 +319,7 @@ async function handleChat(
       userMessage: trimmedMessage,
       spotIds: selectedSpotIds,
       needsKnowledge,
+      questionKind,
       // Stage1 が AI に渡したラベル語彙のスナップショット（ログ調査用）
       availableLabels,
       // anchor 指定時に Stage1 入力へ渡した distance 一覧（昇順）。距離考慮の追跡用。
@@ -397,12 +407,19 @@ async function handleChat(
     // 来館者に見せる文と、ピンの元になるスポットの並び。目印を使う質問では、文の目印を登録名に置き換え、
     // ピンの並びを文に出た目印の順で作る（文の名前と画面のピンを食い違わせないため）。
     // ログ・該当なしの判定・応答のすべてで、この置き換えた後の文を使う。
+    // AI が文に書いてしまった内部の番号（スポットの id）も、どの言語の答えでも登録名に置き換える。
+    // 案内窓口の id は指示文に書いて渡しているので、スポットが消えていても対象に入れる。
+    const spotNames = new Map<string, string | undefined>(spots.map((s) => [s.id, s.name]));
+    if (area.fallbackSpotId && !spotNames.has(area.fallbackSpotId)) spotNames.set(area.fallbackSpotId, undefined);
     let answerText = parsedStage2?.text ?? '';
     let pinMentions = aiSpots;
     if (spotMarkers) {
-      const resolved = resolveSpotMarkers(answerText, hydratedSpots.map((s) => s.name));
+      const markers = resolveSpotMarkers(answerText, hydratedSpots.map((s) => s.name));
+      const resolved = { ...markers, text: replaceInternalIds(markers.text, spotNames) };
       answerText = resolved.text;
       pinMentions = spotMentionsFromMarkers(resolved, hydratedSpots, aiSpots, (id) => spotById.get(id)?.name);
+    } else {
+      answerText = replaceInternalIds(answerText, spotNames);
     }
 
     if (!answerText) {
@@ -412,11 +429,32 @@ async function handleChat(
     // ---- ピン整合性フィルタ + fallbackSpotId 分離 ----
     // fallbackSpotId のスポットでも、Stage1 が選び、回答が該当なしの文でなければ通常ピンとして残す。
     const checkedIds = filterValidSpotIds(pinMentions, validSpotIds, area.fallbackSpotId);
-    const split = splitFallbackFromSpotIds(checkedIds, area.fallbackSpotId, {
+    const answeredPins = splitFallbackFromSpotIds(checkedIds, area.fallbackSpotId, {
       stage1SpotIds: selectedSpotIds,
       answerText,
       fallbackMessage: area.fallbackMessage,
     });
+
+    // ---- 渡したデータに無い時間・料金の後検査 ----
+    // 指示文で禁じても、AI がデータに無い閉園時刻や料金を答えることがあるので、その文だけを外して差し替える。
+    // 差し替えた文には登録の案内文が入り、該当なしの文と見分けられなくなるので、上のピンの判定は差し替える前の文で行う。
+    const factCheck = checkAnswerFacts({
+      text: answerText,
+      sourceTexts: [
+        ...hydratedSpots.flatMap((s) => [s.name, ...s.labels, s.description, s.locationHint]),
+        ...knowledgeBlocks.flatMap((b) => [b.title, b.body]),
+        area.name,
+        anchor?.label,
+        area.fallbackMessage,
+      ],
+      question: trimmedMessage,
+      language: questionLanguage,
+      names: [...spots.map((s) => s.name), area.name, ...(anchor ? [anchor.label] : [])],
+      fallbackMessage: area.fallbackMessage,
+      mode: FACT_CHECK_MODE,
+    });
+    answerText = factCheck.text;
+    const split = factCheck.replaced ? pinsAfterReplacement(answeredPins.spotIds, area.fallbackSpotId) : answeredPins;
 
     // Stage2 がナレッジを実際に引用したか判定: ナレッジが渡され、かつ回答テキストにナレッジタイトル相当の語彙が出るか。
     // 厳密判定は難しいので「ナレッジが渡された && spots=[] でも本文が長い回答」を一次近似として記録する。
@@ -458,6 +496,8 @@ async function handleChat(
       event: 'chat.answer_generated',
       areaId,
       userMessage: trimmedMessage,
+      // 運用画面が質問の種類ごとの集計に読む。どの経路でも必ず書く。
+      questionKind,
       // Stage2 が言及した { id, name }（3 段ポストチェック前）。デバッグ用
       aiSpots,
       checkedSpotIds: split.spotIds,
@@ -469,6 +509,8 @@ async function handleChat(
       // 応答に入れた資料（citations）の件数。配列のままだと、空のとき Cloud Logging が項目ごと落として
       // 「資料が無かった」と「項目が無い」を区別できなくなるので、件数（0 を含む）を数で書く。
       citationCount: citations.length,
+      // データに無い時間・料金の後検査の結果。件数と種類だけを書き、外した文は残さない。
+      factCheck: { ...factCheck.counts, questionOnly: factCheck.questionOnly, replaced: factCheck.replaced },
       stage1Usage,
       stage2Usage,
       ...(estimatedCostJpy === null ? {} : { estimatedCostJpy }),

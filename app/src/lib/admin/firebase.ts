@@ -4,6 +4,7 @@
 // 環境変数は読まない。projectId は呼び出し側（env.ts 経由）が引数で渡す。
 import type { App } from 'firebase-admin/app';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
+import { logger } from '@/lib/logger';
 
 export interface AdminAppOptions {
   /** 省略すると projectId を渡さず、ADC の既定プロジェクトに任せる。 */
@@ -14,7 +15,8 @@ export function getAdminApp(options: AdminAppOptions = {}): App {
   const { projectId } = options;
   if (!getApps().length) {
     if (!projectId) {
-      console.warn('projectId が未設定です。ADC のデフォルトプロジェクトに依存します。');
+      // ADC の既定プロジェクトに依存する状態になる。
+      void logger.warn({ event: 'firebase.project_id_missing' });
     }
     return initializeApp(projectId ? { projectId } : {});
   }
@@ -22,9 +24,11 @@ export function getAdminApp(options: AdminAppOptions = {}): App {
   const app = getApp();
   const existingProjectId = app.options?.projectId;
   if (projectId && existingProjectId && existingProjectId !== projectId) {
-    console.warn(
-      `初期化済みの Firebase Admin App の projectId（${existingProjectId}）が、指定された projectId（${projectId}）と異なります。既存の App を使い続けます。`,
-    );
+    void logger.warn({
+      event: 'firebase.project_id_mismatch',
+      existingProjectId,
+      requestedProjectId: projectId,
+    });
   }
   return app;
 }

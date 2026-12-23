@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureLogs } from '@/lib/auth/testing';
 import { __setRepositoriesForTest } from '@/lib/data';
 import { createMemoryRepositories } from '@/lib/data/memory';
 import type { AnchorPoint } from '@/lib/types';
@@ -38,6 +39,8 @@ const base = { areaId: 'a1', label: '正面入口', position: { x: 0.5, y: 0.5 }
 
 let repos: ReturnType<typeof createMemoryRepositories>;
 
+let logs: ReturnType<typeof captureLogs>;
+
 beforeEach(() => {
   // 試験ごとにエリア a1・a2 を持つメモリの保存先を使う。
   repos = createMemoryRepositories({
@@ -47,7 +50,7 @@ beforeEach(() => {
     ],
   });
   __setRepositoriesForTest(repos);
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  logs = captureLogs();
 });
 
 afterEach(() => {
@@ -77,6 +80,9 @@ describe('GET /api/anchors', () => {
     const text = await res.text();
     expect(text).not.toContain('secret-project');
     expect(JSON.parse(text)).toEqual({ success: false, error: 'failed to list anchors' });
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'anchors.list_failed', error: expect.objectContaining({ message: INTERNAL }) }),
+    ]);
   });
 });
 
@@ -156,5 +162,8 @@ describe('POST /api/anchors', () => {
     const text = await res.text();
     expect(text).not.toContain('secret-project');
     expect(JSON.parse(text)).toEqual({ success: false, error: 'failed to create anchor' });
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'anchors.create_failed', error: expect.objectContaining({ message: INTERNAL }) }),
+    ]);
   });
 });

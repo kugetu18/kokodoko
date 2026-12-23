@@ -13,9 +13,13 @@
  *     違う困りごとが 1 行に隠れ、件数の順位もゆがむため。
  *   - まとめる単位はエリアごと（「スポットを見直す」のリンクがエリアごとに 1 つに決まるため）。
  *
+ * まとまりごとに質問の種類の回数も数え、場所を聞いていない質問が多いまとまりを分けられるようにする。
+ * 種類はまとめ方のキーに入れない。同じ質問でも AI の判定がぶれることがあり、キーに入れると 1 つの困りごとが割れるため。
+ *
  * 2,000 件ほどを 1 回の画面表示で処理するので、件数にほぼ比例する手間で済むように作る
  * （Map で 1 回なめてまとめ、並べ替えはまとまりの中と、まとまりどうしだけ）。
  */
+import type { QuestionKind } from '@/lib/chat/questionKind';
 import type { ChatLogEntry } from '@/lib/ops/types';
 
 /** 画面に出すまとまりの数の上限。 */
@@ -36,6 +40,8 @@ export interface NoHitGroup {
   representative: string | null;
   /** 案内所などのピンを立てた回数（fallbackSpotIdUsed が空でない文字列）。 */
   fallbackPinCount: number;
+  /** 質問の種類ごとの回数。種類の記録が無いものは unknown に数える。 */
+  kindCounts: Record<QuestionKind, number>;
   /** 元の記録（新しい順）。 */
   entries: ChatLogEntry[];
 }
@@ -213,6 +219,7 @@ interface Accumulator {
   // 元の文ごとの回数と最新の時刻（代表の文を選ぶため）。
   tallies: Map<string, TextTally>;
   fallbackPinCount: number;
+  kindCounts: Record<QuestionKind, number>;
 }
 
 // 代表の文: 回数の多い順 → 新しい順 → 文字の順。
@@ -261,10 +268,12 @@ export function groupNoHitChats(entries: readonly ChatLogEntry[]): NoHitGroup[] 
         entries: [],
         tallies: new Map(),
         fallbackPinCount: 0,
+        kindCounts: { place: 0, info: 0, other: 0, unknown: 0 },
       };
       accumulators.set(key, acc);
     }
     acc.entries.push(entry);
+    acc.kindCounts[entry.questionKind ?? 'unknown'] += 1;
     if (typeof entry.fallbackSpotIdUsed === 'string' && entry.fallbackSpotIdUsed !== '') {
       acc.fallbackPinCount += 1;
     }
@@ -293,10 +302,34 @@ export function groupNoHitChats(entries: readonly ChatLogEntry[]): NoHitGroup[] 
       latestAt: sorted[0].timestamp,
       representative: pickRepresentative(acc.tallies),
       fallbackPinCount: acc.fallbackPinCount,
+      kindCounts: acc.kindCounts,
       entries: sorted,
     });
   });
   return groups.sort(compareGroups);
+}
+
+/** まとまりの中で、場所以外の質問（info と other）と判定された回数。 */
+export function countNonPlaceQuestions(group: Pick<NoHitGroup, 'kindCounts'>): number {
+  return group.kindCounts.info + group.kindCounts.other;
+}
+
+/**
+ * まとまりを、本体に出すものと「場所を聞いていない質問」に分ける。それぞれの並びは入力のまま。
+ * 場所以外の回数が place より多いまとまりだけを移す。unknown は判定が無いので比べる数に入れず、
+ * 同数（すべて unknown の 0 対 0 を含む）は本体に残す。場所の困りごとを見落とさないため。
+ * 上位の件数で切る前に使う。切った後に分けると、本体に出るまとまりが上限より少なくなる。
+ */
+export function splitNoHitGroups(groups: readonly NoHitGroup[]): {
+  placeGroups: NoHitGroup[];
+  nonPlaceGroups: NoHitGroup[];
+} {
+  const placeGroups: NoHitGroup[] = [];
+  const nonPlaceGroups: NoHitGroup[] = [];
+  for (const g of groups) {
+    (countNonPlaceQuestions(g) > g.kindCounts.place ? nonPlaceGroups : placeGroups).push(g);
+  }
+  return { placeGroups, nonPlaceGroups };
 }
 
 /** 並べたまとまりを上位 limit 個で切り、残りのまとまりの数と回数の合計を返す。 */

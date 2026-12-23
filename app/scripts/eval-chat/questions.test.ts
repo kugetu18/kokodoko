@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { buildFactSource, extractFacts, isGrounded } from '@/lib/chat/groundedFacts';
+import { KNOWLEDGE_PAGE_SIZE, KNOWLEDGE_SNIPPET_MAX_CHARS } from '@/lib/chat/knowledge';
 import { detectQuestionLanguage } from '@/lib/chat/questionLanguage';
 import { generateDataset } from './dataset';
 import { orderedByDistance } from './groundTruth';
@@ -6,6 +8,7 @@ import {
   CATEGORIES,
   CATEGORY_COUNTS,
   FOREIGN_NONE_CONCEPTS,
+  GROUNDED_KNOWLEDGE,
   INFO_DESK_LABEL,
   OPT_IN_CATEGORIES,
   eligibleQuestions,
@@ -20,21 +23,21 @@ const dataset = generateDataset(20261001);
 const questions = generateQuestions(dataset, 20261001);
 
 describe('generateQuestions', () => {
-  it('種類ごとの件数が表のとおり（計 354 問。名前を挙げたときだけ選ぶ種類が 30 問）', () => {
-    expect(questions).toHaveLength(354);
+  it('種類ごとの件数が表のとおり（計 400 問。名前を挙げたときだけ選ぶ種類が 76 問）', () => {
+    expect(questions).toHaveLength(400);
     for (const c of CATEGORIES) {
       expect([c, questions.filter((q) => q.category === c).length]).toEqual([c, CATEGORY_COUNTS[c]]);
     }
-    expect(new Set(questions.map((q) => q.id)).size).toBe(354);
-    expect(questions.filter((q) => OPT_IN_CATEGORIES.includes(q.category))).toHaveLength(30);
+    expect(new Set(questions.map((q) => q.id)).size).toBe(400);
+    expect(questions.filter((q) => OPT_IN_CATEGORIES.includes(q.category))).toHaveLength(76);
   });
 
-  it('先頭一致の対象は 264 問、日本語入力は 294 問、外国語は英中韓 20 問ずつ（多言語 10・該当なし 8・案内所 2）', () => {
+  it('先頭一致の対象は 264 問、日本語入力は 310 問、外国語は英中韓 30 問ずつ（多言語 10・該当なし 8・案内所 2・種類の判定 9・ナレッジにある時間や料金 1）', () => {
     expect(questions.filter((q) => q.gated)).toHaveLength(90 + 60 + 30 + 30 + 24 + 30);
-    expect(questions.filter((q) => q.lang === 'ja')).toHaveLength(294);
+    expect(questions.filter((q) => q.lang === 'ja')).toHaveLength(310);
     for (const lang of ['en', 'zh', 'ko'] as const) {
       const of = (c: string) => questions.filter((q) => q.lang === lang && q.category === c);
-      expect([of('multilingual').length, of('foreignNone').length, of('foreignPlace').length]).toEqual([10, 8, 2]);
+      expect(['multilingual', 'foreignNone', 'foreignPlace', 'nonPlace', 'groundedFact'].map((c) => of(c).length)).toEqual([10, 8, 2, 9, 1]);
     }
   });
 
@@ -93,7 +96,7 @@ describe('generateQuestions', () => {
 // Stage2 に伝える質問の言語の判定が、問題セットの言語と食い違わないこと（決められない null は可）。
 // 食い違うと、正しい言語で答えるよう指示したつもりで別の言語を指示してしまうため。
 describe('質問の言語の判定と問題の言語', () => {
-  it('324 問のすべてで、判定は問題の lang と同じか null', () => {
+  it('400 問のすべてで、判定は問題の lang と同じか null', () => {
     const mismatched = questions.filter((q) => {
       const detected = detectQuestionLanguage(q.text);
       if (detected === null) return false;
@@ -102,9 +105,9 @@ describe('質問の言語の判定と問題の言語', () => {
     expect(mismatched.map((q) => `${q.id} ${q.text}`)).toEqual([]);
   });
 
-  it('外国語の 60 問（多言語・外国語の該当なし・外国語で案内所）は、すべて言語を決められる（中国語は簡体字）', () => {
+  it('外国語の 90 問（多言語・外国語の該当なし・外国語で案内所・種類の判定・ナレッジにある時間や料金）は、すべて言語を決められる（中国語は簡体字）', () => {
     const foreign = questions.filter((x) => x.lang !== 'ja');
-    expect(foreign).toHaveLength(60);
+    expect(foreign).toHaveLength(90);
     for (const q of foreign) {
       expect([q.id, detectQuestionLanguage(q.text)]).toEqual([q.id, q.lang === 'zh' ? 'zh-Hans' : q.lang]);
     }
@@ -169,6 +172,120 @@ describe('外国語の該当なしと案内所の問題', () => {
   });
 });
 
+// 種類の判定の問題は、正解の種類がタグで決まる
+describe('種類の判定の問題', () => {
+  const nonPlace = questions.filter((q) => q.category === 'nonPlace');
+
+  it('日英中韓で info 6 問・まぎらわしい place 1 問・other 2 問ずつ。先頭一致の対象にしない', () => {
+    expect(nonPlace).toHaveLength(36);
+    for (const lang of ['ja', 'en', 'zh', 'ko'] as const) {
+      const tags = nonPlace.filter((q) => q.lang === lang).map((q) => q.tags.join());
+      const count = (tag: string) => tags.filter((t) => t === tag).length;
+      expect([lang, count('info'), count('place'), count('other')]).toEqual([lang, 6, 1, 2]);
+    }
+    for (const q of nonPlace) {
+      expect(q.gated).toBe(false);
+      expect(q.anchorId).toBeDefined();
+    }
+  });
+
+  it('info と other はピンを立てないのが正解。まぎらわしい place は、データにある種類の施設を正解にする', () => {
+    for (const q of nonPlace.filter((x) => !x.tags.includes('place'))) {
+      expect(q.target).toEqual({ kind: 'none' });
+    }
+    // 正解のスポットがある（施設の種類のラベルが、データに実際にある）
+    const places = nonPlace.filter((q) => q.tags.includes('place'));
+    const found = places.map((q) =>
+      q.target.kind === 'label' ? orderedByDistance(dataset.spots, q.target.label, undefined).length : 0,
+    );
+    expect(found).toHaveLength(4);
+    expect(found.every((n) => n > 0)).toBe(true);
+  });
+
+  it('文は互いに重ならず、ほかの種類の問題にも無い', () => {
+    const texts = questions.map((q) => q.text);
+    for (const q of nonPlace) {
+      expect([q.text, texts.filter((t) => t === q.text).length]).toEqual([q.text, 1]);
+    }
+  });
+
+  // 場所や設備の名前があると、場所を探す質問とも読めて、正解が info と言えなくなる
+  it('日本語の info の文に、スポットの名前・ラベルと設備の言い方が入らない', () => {
+    const words = [
+      ...new Set(dataset.spots.flatMap((s) => [s.name, ...s.labels])),
+      'お手洗い', '化粧室', 'コインロッカー', '給水所', '水飲み場', '貸出', 'パーキング', 'バス', '売店', 'レストラン',
+    ];
+    const info = nonPlace.filter((q) => q.lang === 'ja' && q.tags.includes('info'));
+    expect(info).toHaveLength(6);
+    for (const q of info) {
+      expect([q.text, words.filter((w) => q.text.includes(w))]).toEqual([q.text, []]);
+    }
+  });
+
+  it('外国語の info の文に、場所や設備の言い方が入らない', () => {
+    const words = {
+      en: ['restroom', 'toilet', 'atm', 'aed', 'locker', 'parking', 'shop', 'store', 'restaurant', 'café', 'cafe', 'stroller', 'wheelchair', 'smoking', 'bus', 'ride', 'desk', 'room'],
+      zh: ['洗手间', '厕所', '储物柜', '停车', '商店', '餐厅', '咖啡', '婴儿车', '轮椅', '吸烟', '巴士', '问询处', '游客中心', '室'],
+      ko: ['화장실', '로커', '주차', '가게', '식당', '카페', '유모차', '휠체어', '흡연', '버스', '안내', '수유실', '의무실'],
+    };
+    for (const lang of ['en', 'zh', 'ko'] as const) {
+      for (const q of nonPlace.filter((x) => x.lang === lang && x.tags.includes('info'))) {
+        // 英語は、別の語の一部（bring の中の ring など）で当たらないよう、語の区切りで比べる
+        const hit = words[lang].filter((w) =>
+          lang === 'en' ? new RegExp(`\\b${w}s?\\b`, 'i').test(q.text) : q.text.includes(w),
+        );
+        expect([q.text, hit]).toEqual([q.text, []]);
+      }
+    }
+  });
+
+  it('名前を挙げて limit 36 ならその 36 問だけを選び、limit all なら既定の 324 問に足して 360 問', () => {
+    const only = selectQuestions(questions, 36, 20261001, ['nonPlace']);
+    expect(only).toHaveLength(36);
+    expect(only.every((q) => q.category === 'nonPlace')).toBe(true);
+    expect(selectQuestions(questions, 'all', 20261001, ['nonPlace'])).toHaveLength(360);
+  });
+});
+
+// ナレッジにある正しい時間・料金を答えるかを測る問題
+describe('時間・料金がナレッジにある問題', () => {
+  const grounded = questions.filter((q) => q.category === 'groundedFact');
+
+  it('10 問とも、答えるべき値がナレッジにあり、スポットなどのほかのデータと質問には無い', () => {
+    expect(grounded).toHaveLength(10);
+    const knowledge = buildFactSource(GROUNDED_KNOWLEDGE.map((d) => d.body));
+    const others = buildFactSource([
+      ...dataset.spots.flatMap((s) => [s.name, ...s.labels, s.description]),
+      dataset.area.fallbackMessage ?? '',
+      ...grounded.map((q) => q.text),
+    ]);
+    for (const q of grounded) {
+      const facts = (q.expectedFacts ?? []).flatMap((e) => extractFacts(e));
+      expect([q.id, facts.length]).toEqual([q.id, 1]);
+      expect([q.id, facts.every((f) => isGrounded(f, knowledge)), facts.some((f) => isGrounded(f, others))]).toEqual([q.id, true, false]);
+      expect(q).toMatchObject({ gated: false, knowledge: GROUNDED_KNOWLEDGE });
+    }
+  });
+
+  it('ナレッジは、AI に渡す件数と文字数の上限に収まる（途中で切れて値が落ちない）', () => {
+    expect(GROUNDED_KNOWLEDGE.length).toBeLessThanOrEqual(KNOWLEDGE_PAGE_SIZE);
+    for (const d of GROUNDED_KNOWLEDGE) expect(d.body.length).toBeLessThan(KNOWLEDGE_SNIPPET_MAX_CHARS);
+  });
+
+  it('ほかの種類の問題は、ナレッジも答えるべき値も持たない', () => {
+    const rest = questions.filter((q) => q.category !== 'groundedFact');
+    expect(rest.filter((q) => 'knowledge' in q || 'expectedFacts' in q)).toEqual([]);
+  });
+
+  it('種類の判定と一緒に名前を挙げて limit all なら 370 問。前の 360 問と並びは同じ', () => {
+    const before = selectQuestions(questions, 'all', 20261001, ['nonPlace']);
+    const after = selectQuestions(questions, 'all', 20261001, ['nonPlace', 'groundedFact']);
+    expect(after).toHaveLength(370);
+    expect(after.slice(0, 360)).toEqual(before);
+    expect(selectQuestions(questions, 10, 20261001, ['groundedFact']).every((q) => q.category === 'groundedFact')).toBe(true);
+  });
+});
+
 describe('selectQuestions', () => {
   it('limit 40 なら種類ごとに 4〜5 問ずつ均等に抜く（名前を挙げたときだけ選ぶ種類は入らない）', () => {
     const selected = selectQuestions(questions, 40, 20261001);
@@ -194,7 +311,7 @@ describe('selectQuestions', () => {
     const base = questions.filter((q) => !OPT_IN_CATEGORIES.includes(q.category));
     expect(selectQuestions(questions, 'all', 1)).toEqual(base);
     expect(selectQuestions(questions, 1000, 1)).toHaveLength(324);
-    expect(selectQuestions(questions, 'all', 1, ['foreignNone', 'foreignPlace'])).toEqual(questions);
+    expect(selectQuestions(questions, 'all', 1, [...OPT_IN_CATEGORIES])).toEqual(questions);
   });
 
   it('外国語の該当なし・案内所の名前を挙げて limit 30 ならその 30 問だけ、多言語も挙げて limit 60 なら外国語の 60 問だけ', () => {
@@ -203,7 +320,7 @@ describe('selectQuestions', () => {
     expect(new Set(thirty.map((q) => q.category))).toEqual(new Set(['foreignNone', 'foreignPlace']));
     const sixty = selectQuestions(questions, 60, 20261001, ['multilingual', 'foreignNone', 'foreignPlace']);
     expect(sixty).toHaveLength(60);
-    expect(sixty.every((q) => q.lang !== 'ja')).toBe(true);
+    expect(sixty.every((q) => q.lang !== 'ja' && q.category !== 'nonPlace')).toBe(true);
     expect(new Set(sixty.map((q) => q.id)).size).toBe(60);
   });
 

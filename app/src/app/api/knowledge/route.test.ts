@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureLogs } from '@/lib/auth/testing';
 import { __setBlobStoreForTest, getText } from '@/lib/blob';
 import { createMemoryBlobStore } from '@/lib/blob/memory';
 import { __setRepositoriesForTest } from '@/lib/data';
@@ -49,10 +50,10 @@ function get(query = '') {
   return GET(new NextRequest(`http://localhost/api/knowledge${query}`));
 }
 
+let logs: ReturnType<typeof captureLogs>;
+
 beforeEach(() => {
-  vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  logs = captureLogs();
 });
 
 afterEach(() => {
@@ -154,6 +155,13 @@ describe('POST /api/knowledge', () => {
     expect(saved.syncError).toBe(NEUTRAL);
     const stored = await repos.knowledgeDocs.get(saved.id);
     expect(stored?.syncError).toBe(NEUTRAL);
+    // 中立な文言の裏の詳細は、ログには残る
+    expect(logs).toEqual([
+      expect.objectContaining({
+        event: 'knowledge.index_failed',
+        error: expect.objectContaining({ message: NEUTRAL, cause: expect.objectContaining({ message: INTERNAL }) }),
+      }),
+    ]);
   });
 
   it('upsert が indexed を返すと synced と syncedAt で保存する', async () => {
@@ -181,7 +189,9 @@ describe('POST /api/knowledge', () => {
     const { doc: saved } = JSON.parse(text);
     expect(saved).toMatchObject({ syncStatus: 'failed', syncError: GENERIC });
     expect((await repos.knowledgeDocs.get(saved.id))?.syncError).toBe(GENERIC);
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('索引への登録に失敗'), expect.any(Error));
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'knowledge.index_failed', operation: 'create', error: expect.objectContaining({ message: INTERNAL }) }),
+    ]);
   });
 
   it('不正な areaId（キーとして不正）は 400 で、何も保存しない', async () => {

@@ -132,3 +132,15 @@ variable "custom_domain" {
     error_message = "custom_domain は 64 文字以内で指定してください（Cloud Run のドメインマッピングの上限）。"
   }
 }
+
+variable "alert_email" {
+  description = "監視アラートの通知先のメールアドレス。null なら監視を作らない。"
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.alert_email == null ? true : can(regex("^[^@\\s,]+@[^@\\s,]+\\.[^@\\s,]+$", var.alert_email))
+    error_message = "alert_email はメールアドレスの形で指定してください（カンマと空白は使えません）。"
+  }
+}

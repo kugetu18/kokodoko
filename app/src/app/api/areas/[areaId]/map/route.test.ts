@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureLogs } from '@/lib/auth/testing';
 import { __setBlobStoreForTest } from '@/lib/blob';
 import { createMemoryBlobStore, type MemoryBlobSeed } from '@/lib/blob/memory';
 import { __setRepositoriesForTest } from '@/lib/data';
@@ -90,13 +91,14 @@ function nextLockCall(): Promise<void> {
   });
 }
 
+let logs: ReturnType<typeof captureLogs>;
+
 beforeEach(() => {
   vi.mocked(withImageTargetLock).mockImplementation((...args) => {
     lockCallSignals.shift()?.();
     return realWithImageTargetLock(...args);
   });
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  logs = captureLogs();
 });
 
 afterEach(() => {
@@ -181,6 +183,19 @@ describe('POST /api/areas/[areaId]/map', () => {
     expect(blobs.keys()).toEqual([]);
     expect(update).not.toHaveBeenCalled();
     expect(convertImage).not.toHaveBeenCalled();
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'areas.map_invalid_body', error: expect.any(String) }),
+    ]);
+  });
+
+  it('本文の読み取りの失敗が Error でなくても、内容を残して 400 にする', async () => {
+    setup([area('a1')]);
+    const request = new NextRequest('http://localhost/api/areas/a1/map', { method: 'POST', body: new FormData() });
+    vi.spyOn(request, 'formData').mockRejectedValueOnce('raw failure');
+    expect((await POST(request, { params: Promise.resolve({ areaId: 'a1' }) })).status).toBe(400);
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'areas.map_invalid_body', error: 'raw failure' }),
+    ]);
   });
 
   it('file がなければ 400', async () => {
@@ -320,7 +335,9 @@ describe('POST /api/areas/[areaId]/map', () => {
     expect(await res.json()).toEqual({ success: false, error: IMAGE_CONVERSION_FAILED_MESSAGE });
     expect(blobs.keys()).toEqual(['areas/a1.png']);
     expect(await repos.areas.get('a1')).toMatchObject({ mapImagePath: 'areas/a1.png', mapAspectRatio: 1 });
-    expect(console.error).toHaveBeenCalled();
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'image.conversion_failed', source: 'areas:[id]:map:POST' }),
+    ]);
   });
 
   it('レスポンスの area は normalize 済み（spotsRevision: 0 が付く）', async () => {
@@ -394,7 +411,9 @@ describe('POST /api/areas/[areaId]/map', () => {
     vi.spyOn(blobs, 'delete').mockRejectedValueOnce(new Error('boom'));
     const res = await upload('a1', { file: await pngFile(), aspectRatio: '2' });
     expect(res.status).toBe(200);
-    expect(console.warn).toHaveBeenCalled();
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'image.delete_failed', source: 'areas:[id]:map:POST', error: 'boom' }),
+    ]);
     expect(isVersionedImageKey((await repos.areas.get('a1'))!.mapImagePath!)).toBe(true);
   });
 
@@ -405,6 +424,9 @@ describe('POST /api/areas/[areaId]/map', () => {
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ success: false, error: 'failed to upload map image' });
     expect((await repos.areas.get('a1'))?.mapImagePath).toBeUndefined();
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'areas.map_upload_failed', error: expect.objectContaining({ message: 'boom' }) }),
+    ]);
   });
 
   // 記録の更新に失敗したら、古い画像は残し、いま保存した新しい画像は消す
@@ -435,6 +457,9 @@ describe('POST /api/areas/[areaId]/map', () => {
     vi.mocked(withImageTargetLock).mockRejectedValueOnce(new SerialQueueTimeoutError('image-target:area-map:a1'));
     const res = await upload('a1', { file: await pngFile() });
     expect(res.status).toBe(503);
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'areas.map_busy', error: expect.any(String) }),
+    ]);
     expect(await res.json()).toEqual({ success: false, error: IMAGE_BUSY_MESSAGE });
     expect(blobs.keys()).toEqual([]);
     expect((await repos.areas.get('a1'))?.mapImagePath).toBeUndefined();

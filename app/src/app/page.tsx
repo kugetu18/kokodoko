@@ -5,6 +5,8 @@
  *   components/landing/** からデータや AI の部品を読み込めないようにしている（eslint.config.mjs）。
  * - 要求のたびに描く（force-dynamic）。SNS で共有されたときの URL を、実行時にだけある APP_ORIGIN から作るため
  *   （ビルドは環境変数なしで行うので、ビルド時に描くと URL が出ないか localhost になる）。
+ * - 本番の公開元 URL で開かれたときだけ、アクセス解析（GA4）のタグを出す。使うかどうかは middleware が決める
+ *   （このページでは判定しない）。タグを置くのはこのページだけで、全体の layout には入れない。
  * - 検索エンジンに載ってよいページなので、検索に載せない指定（noindex）は付けない。
  * - 書体（Zen Maru Gothic）とロゴの動きの CSS は、来館者画面と同じファイルをこのページから読み込む
  *   （全体の layout に入れると管理画面にも載るため）。使う太さは 400 と 700 の 2 つだけ
@@ -18,6 +20,7 @@ import DemoQr from '@/components/landing/DemoQr';
 import { DEMO_FACILITY, DEMO_SCREEN_READER_TEXT } from '@/components/landing/demoScript';
 import { demoAnchorHref, demoAnchorQrUrl, LANDING_GITHUB_URL } from '@/components/landing/landingConfig';
 import { FOREIGN_LANGUAGE_FEATURES } from '@/components/landing/foreignLanguage';
+import LandingAnalytics from '@/components/landing/LandingAnalytics';
 import { ogImage } from '@/components/landing/landingImages';
 import { readLandingAppOrigin } from '@/components/landing/landingOrigin';
 import { OPS_FEATURES, OPS_HEADING, OPS_LEAD, OPS_NOTE } from '@/components/landing/opsFeatures';
@@ -76,6 +79,7 @@ export default function LandingPage() {
   // 端末が暗い配色でも、クリーム色と白の地で描く（製品の濃い色は明るい地で 4.5:1 以上になるよう選んであるため）
   return (
     <div className="font-brand min-h-screen bg-brand-cream text-brand-green">
+      <LandingAnalytics />
       <main>
         {/* はじめ：何のサービスか */}
         <section className="relative overflow-hidden">

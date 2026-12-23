@@ -1,4 +1,4 @@
-// Stage2 が返したスポット ID の検証と、fallbackSpotId の分離。
+// Stage2 が返したスポット ID の検証と、fallbackSpotId の分離、答えを差し替えたときの案内窓口のピン。
 import { DEFAULT_FALLBACK_MESSAGE } from './prompts';
 import type { AiSpotMention } from './types';
 
@@ -80,4 +80,16 @@ export function splitFallbackFromSpotIds(
     spotIds: aiSpotIds.filter((id) => id !== fallbackSpotId),
     fallbackSpotId,
   };
+}
+
+/**
+ * データに無い時間・料金の文を外して差し替えた答えのピンを決める。
+ * 差し替えた文は係員や案内窓口への問い合わせを勧めるので、ほかのピンが無ければ案内窓口のピンを出す。
+ * 場所のピンがあるときは、答えた場所が見分けにくくならないよう、案内窓口のピンは出さない。
+ */
+export function pinsAfterReplacement(
+  spotIds: string[],
+  fallbackSpotId: string | undefined
+): { spotIds: string[]; fallbackSpotId?: string } {
+  return spotIds.length === 0 && fallbackSpotId ? { spotIds, fallbackSpotId } : { spotIds };
 }

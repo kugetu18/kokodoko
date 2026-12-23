@@ -16,6 +16,8 @@ import {
   TEST_SESSION_SECRET,
   testConfig,
 } from '@/lib/auth/testing';
+import { ANALYTICS_HEADER, ANALYTICS_HEADER_ON, ANALYTICS_ORIGIN } from '@/lib/security/analytics';
+import { buildCsp, CSP_MODE, cspHeaderName, NON_DOCUMENT_TARGET } from '@/lib/security/csp';
 import { config, middleware } from './middleware';
 
 const SECURE_COOKIE = '__Host-kokodoko_session';
@@ -388,6 +390,11 @@ describe('__resetAuthLogFlagsForTest', () => {
 // matcher は Next が静的に読む値なので、実際の判定関数に渡して確かめる。
 // 実験版の API のため、Next を上げて消えたらこの describe だけ外す
 describe('config.matcher', () => {
+  // 対象から外したパスは認証なしで届くので、書き換えに気づけるよう値そのものも固定する
+  it('対象の指定が変わっていない', () => {
+    expect(config.matcher).toEqual(['/((?!_next/static(?:/|$)|favicon\\.ico$).*)']);
+  });
+
   it('Node ランタイムで動かす', () => {
     expect(config.runtime).toBe('nodejs');
   });
@@ -472,5 +479,239 @@ describe('middleware: チャットの切り替え', () => {
       passedThrough(middleware(request('/api/admin/chat-control', { method: 'POST', cookie, origin: TEST_ORIGIN }))),
     ).toBe(true);
     expect(passedThrough(middleware(request('/admin/chat', { cookie })))).toBe(true);
+  });
+});
+
+describe('middleware: CSP', () => {
+  const CSP_NAME = cspHeaderName(CSP_MODE);
+  const OTHER_CSP_NAME = cspHeaderName(CSP_MODE === 'report-only' ? 'enforce' : 'report-only');
+  const NON_DOCUMENT_POLICY = buildCsp(NON_DOCUMENT_TARGET, { nonce: '', isDevelopment: false });
+
+  function pagePolicy(nonce: string, isDevelopment = false, allowAnalytics = false): string {
+    return buildCsp({ kind: 'document', allowAnalytics }, { nonce, isDevelopment });
+  }
+
+  /** ページの描画へ渡す要求ヘッダー（NextResponse.next() が応答のヘッダーに載せて Next に伝える）。渡さないものは null */
+  function forwarded(res: Response, name: string): string | null {
+    const names = res.headers.get('x-middleware-override-headers')?.split(',') ?? [];
+    return names.includes(name.toLowerCase()) ? res.headers.get(`x-middleware-request-${name}`) : null;
+  }
+
+  function forwardedNonce(res: Response): string {
+    const nonce = forwarded(res, 'x-nonce');
+    if (nonce === null) throw new Error('x-nonce が渡されていない');
+    return nonce;
+  }
+
+  describe('要求を通すとき', () => {
+    it.each<[string, () => NextRequest]>([
+      [
+        '公開の画面',
+        () => {
+          stubAuthEnv(authEnv());
+          return request('/');
+        },
+      ],
+      [
+        '設定済みの認証の結果の画面',
+        () => {
+          stubAuthEnv(authEnv());
+          return request('/auth/denied');
+        },
+      ],
+      ['開発・テストで未設定の管理画面', () => request('/admin')],
+      [
+        'セッションありの管理画面',
+        () => {
+          stubAuthEnv(authEnv());
+          return request('/admin', { cookie: sessionCookie() });
+        },
+      ],
+    ])('画面のポリシーを、応答と描画へ渡す要求の両方に同じ値で付ける: %s', (_label, build) => {
+      const res = middleware(build());
+      expect(passedThrough(res)).toBe(true);
+      const policy = pagePolicy(forwardedNonce(res));
+      expect(res.headers.get(CSP_NAME)).toBe(policy);
+      expect(forwarded(res, CSP_NAME)).toBe(policy);
+      expect(res.headers.get(OTHER_CSP_NAME)).toBeNull();
+      expect(forwarded(res, OTHER_CSP_NAME)).toBeNull();
+    });
+
+    it.each([
+      ['GET', '/api/health'],
+      ['POST', '/api/chat'],
+      ['GET', '/api/maps/areas/a.png'],
+      ['GET', '/icon.svg'],
+      ['GET', '/apple-icon.png'],
+    ])('画面以外のパスには画面以外のポリシーを付ける: %s %s', (method, pathname) => {
+      const res = middleware(request(pathname, { method }));
+      expect(passedThrough(res)).toBe(true);
+      expect(res.headers.get(CSP_NAME)).toBe(NON_DOCUMENT_POLICY);
+      expect(forwarded(res, CSP_NAME)).toBe(NON_DOCUMENT_POLICY);
+    });
+
+    it('開発では、開発用に緩めたポリシーを付ける', () => {
+      vi.stubEnv('NODE_ENV', 'development');
+      const res = middleware(request('/'));
+      expect(res.headers.get(CSP_NAME)).toBe(pagePolicy(forwardedNonce(res), true));
+    });
+
+    it('nonce は 16 バイトの base64 で、要求のたびに変わる', () => {
+      const nonces = Array.from({ length: 20 }, () => forwardedNonce(middleware(request('/'))));
+      expect(new Set(nonces).size).toBe(nonces.length);
+      for (const nonce of nonces) {
+        expect(nonce).toMatch(/^[A-Za-z0-9+/]{22}==$/);
+        expect(Buffer.from(nonce, 'base64')).toHaveLength(16);
+      }
+    });
+
+    it('外から届いた x-nonce と CSP の要求ヘッダーは使わず、ほかの要求ヘッダーはそのまま渡す', () => {
+      const injected = "script-src 'nonce-evil'";
+      const res = middleware(
+        new NextRequest('http://localhost/', {
+          headers: {
+            'x-nonce': 'evil',
+            'content-security-policy': injected,
+            'content-security-policy-report-only': injected,
+            cookie: 'a=1',
+            'accept-language': 'ja',
+          },
+        }),
+      );
+      const nonce = forwardedNonce(res);
+      expect(nonce).not.toBe('evil');
+      expect(forwarded(res, CSP_NAME)).toBe(pagePolicy(nonce));
+      expect(forwarded(res, OTHER_CSP_NAME)).toBeNull();
+      expect(JSON.stringify([...res.headers])).not.toContain('evil');
+      expect(forwarded(res, 'cookie')).toBe('a=1');
+      expect(forwarded(res, 'accept-language')).toBe('ja');
+    });
+  });
+
+  describe('アクセス解析', () => {
+    const PRODUCTION_HOST = new URL(ANALYTICS_ORIGIN).host;
+
+    // CSP（応答と、描画へ渡す要求）と、画面へ渡す印。揃って「使う」か、揃って「使わない」になっていることを比べる。
+    // 応答ごとに変わる nonce は、決まった文字に置き換える
+    function analyticsState(res: Response) {
+      const withoutNonce = (csp: string | null) => csp?.split(forwardedNonce(res)).join('NONCE');
+      return {
+        responseCsp: withoutNonce(res.headers.get(CSP_NAME)),
+        renderCsp: withoutNonce(forwarded(res, CSP_NAME)),
+        mark: forwarded(res, ANALYTICS_HEADER),
+      };
+    }
+    const ON_POLICY = pagePolicy('NONCE', false, true);
+    const OFF_POLICY = pagePolicy('NONCE');
+    const ON = { responseCsp: ON_POLICY, renderCsp: ON_POLICY, mark: ANALYTICS_HEADER_ON };
+    const OFF = { responseCsp: OFF_POLICY, renderCsp: OFF_POLICY, mark: null };
+
+    it('公開元 URL の設定と Host がどちらも本番なら、/ でだけ使う', () => {
+      stubAuthEnv(authEnv({ APP_ORIGIN: ANALYTICS_ORIGIN }));
+      expect(analyticsState(middleware(request('/', { host: PRODUCTION_HOST })))).toEqual(ON);
+      expect(analyticsState(middleware(request('/?utm_source=x', { host: PRODUCTION_HOST })))).toEqual(ON);
+    });
+
+    it.each(['/privacy', '/g/anchor_x', '/auth/signed-out', '/_next/nonexistent'])(
+      '本番でも、/ 以外の画面では使わない: %s',
+      (pathname) => {
+        stubAuthEnv(authEnv({ APP_ORIGIN: ANALYTICS_ORIGIN }));
+        expect(analyticsState(middleware(request(pathname, { host: PRODUCTION_HOST })))).toEqual(OFF);
+      },
+    );
+
+    it('本番でも、ログイン済みの管理画面では使わない', () => {
+      stubAuthEnv(authEnv({ APP_ORIGIN: ANALYTICS_ORIGIN }));
+      const cookie = `${SECURE_COOKIE}=${createSessionValue(TEST_EMAIL, testConfig({ appOrigin: ANALYTICS_ORIGIN }))}`;
+      expect(analyticsState(middleware(request('/admin', { host: PRODUCTION_HOST, cookie })))).toEqual(OFF);
+    });
+
+    it.each<[string, string, string]>([
+      ['手元・CI で、Host だけを本番に偽装', 'http://localhost:8081', PRODUCTION_HOST],
+      ['設定なしで、Host だけを本番に偽装', '', PRODUCTION_HOST],
+      ['本番の設定で、デプロイ前の確認用の URL', ANALYTICS_ORIGIN, 'ci-0000000---app-example.a.run.app'],
+      ['本番の設定で、手元の Host', ANALYTICS_ORIGIN, 'localhost:8080'],
+    ])('公開元 URL の設定と Host のどちらかが本番でなければ、/ でも使わない: %s', (_label, appOrigin, host) => {
+      stubAuthEnv(authEnv({ APP_ORIGIN: appOrigin }));
+      expect(analyticsState(middleware(request('/', { host })))).toEqual(OFF);
+    });
+
+    // 届け先を表すヘッダーは Host だけを見る。X-Forwarded-Host は外から足せる
+    it('X-Forwarded-Host だけが本番でも使わない', () => {
+      stubAuthEnv(authEnv({ APP_ORIGIN: ANALYTICS_ORIGIN }));
+      const res = middleware(
+        new NextRequest('http://localhost/', { headers: { host: 'localhost', 'x-forwarded-host': PRODUCTION_HOST } }),
+      );
+      expect(analyticsState(res)).toEqual(OFF);
+    });
+
+    // 残っていると、CSP は許していないのに、画面だけがタグを出してしまう
+    it.each(['/', '/privacy'])('外から届いた印は消してから渡す: %s', (pathname) => {
+      stubAuthEnv(authEnv());
+      const res = middleware(
+        new NextRequest(`http://localhost${pathname}`, { headers: { [ANALYTICS_HEADER]: ANALYTICS_HEADER_ON } }),
+      );
+      expect(analyticsState(res)).toEqual(OFF);
+    });
+
+    it('使うときも、外から届いた印の値は使わない', () => {
+      stubAuthEnv(authEnv({ APP_ORIGIN: ANALYTICS_ORIGIN }));
+      const res = middleware(
+        new NextRequest(`http://${PRODUCTION_HOST}/`, { headers: { host: PRODUCTION_HOST, [ANALYTICS_HEADER]: 'evil' } }),
+      );
+      expect(analyticsState(res)).toEqual(ON);
+    });
+  });
+
+  describe('応答を返すとき', () => {
+    it.each<[string, number, () => NextRequest]>([
+      [
+        '認証の結果の画面で設定が無い',
+        503,
+        () => {
+          vi.stubEnv('NODE_ENV', 'production');
+          return request('/auth/denied');
+        },
+      ],
+      ['開発・テストで未設定の認証の結果の画面', 404, () => request('/auth/denied')],
+      [
+        '保護パスで設定が無い',
+        503,
+        () => {
+          vi.stubEnv('NODE_ENV', 'production');
+          return request('/admin');
+        },
+      ],
+      [
+        'セッションなしの画面',
+        307,
+        () => {
+          stubAuthEnv(authEnv());
+          return request('/admin');
+        },
+      ],
+      [
+        'セッションなしの API',
+        401,
+        () => {
+          stubAuthEnv(authEnv());
+          return request('/api/areas');
+        },
+      ],
+      [
+        'Origin が一致しない更新',
+        403,
+        () => {
+          stubAuthEnv(authEnv());
+          return request('/admin', { method: 'POST', cookie: sessionCookie(), origin: 'https://evil.example' });
+        },
+      ],
+    ])('画面以外のポリシーを付ける: %s（%i）', (_label, status, build) => {
+      const res = middleware(build());
+      expect(res.status).toBe(status);
+      expect(passedThrough(res)).toBe(false);
+      expect(res.headers.get(CSP_NAME)).toBe(NON_DOCUMENT_POLICY);
+      expect(res.headers.get(OTHER_CSP_NAME)).toBeNull();
+    });
   });
 });

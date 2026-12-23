@@ -19,6 +19,8 @@ const LANDING_FILE = join(APP_DIR, 'src', 'components', 'landing', 'demoScript.t
 const LANDING_PAGE = join(APP_DIR, 'src', 'app', 'page.tsx');
 const ORIGIN_FILE = join(APP_DIR, 'src', 'components', 'landing', 'landingOrigin.ts');
 const QR_FILE = join(APP_DIR, 'src', 'components', 'landing', 'landingQr.ts');
+const REQUEST_FILE = join(APP_DIR, 'src', 'components', 'landing', 'landingRequest.ts');
+const ANALYTICS_FILE = join(APP_DIR, 'src', 'components', 'landing', 'LandingAnalytics.tsx');
 
 // 型情報を使う lint の準備（TypeScript のプログラムを作る）に数秒かかるので、待ち時間を長めにする
 const LINT_TIMEOUT_MS = 60_000;
@@ -52,6 +54,8 @@ describe('紹介ページのファイルで落ちる書き方', () => {
     // 要求の Host や Cookie を読める Next の読み口
     ['next/headers', "import { headers } from 'next/headers';\nexport const a = headers;", 'no-restricted-imports'],
     ['next/server', "import { NextRequest } from 'next/server';\nexport const a = NextRequest;", 'no-restricted-imports'],
+    // 外の script を足せる Next の部品
+    ['next/script', "import Script from 'next/script';\nexport const a = Script;", 'no-restricted-imports'],
     // Node の通信・プロセスの部品（node: の有無の両方）
     ['node:http', "import * as http from 'node:http';\nexport const a = http;", 'no-restricted-imports'],
     ['https', "import * as https from 'https';\nexport const a = https;", 'no-restricted-imports'],
@@ -157,6 +161,89 @@ describe('QR の読み口（landingQr.ts）で落ちる書き方', () => {
       expect(await ruleIds(code, LANDING_FILE)).toContain('no-restricted-imports');
       expect(await ruleIds(code, LANDING_PAGE)).toContain('no-restricted-imports');
       expect(await ruleIds(code, ORIGIN_FILE)).toContain('no-restricted-imports');
+    },
+    LINT_TIMEOUT_MS,
+  );
+});
+
+describe('要求ヘッダーの読み口（landingRequest.ts）で落ちる書き方', () => {
+  // このファイルだけは next/headers の headers を読み込めるが、読めるのは middleware が渡す 2 つのヘッダーだけ
+  const head = "import { headers } from 'next/headers';\n";
+  const cases: [string, string, string][] = [
+    ['Cookie を読む関数', "import { cookies } from 'next/headers';\nexport const a = cookies;", 'no-restricted-imports'],
+    ['headers と並べたほかの名前', "import { headers, cookies } from 'next/headers';\nexport const a = [headers, cookies];", 'no-restricted-imports'],
+    ['next/headers の名前空間での読み込み', "import * as all from 'next/headers';\nexport const a = all;", 'no-restricted-imports'],
+    ['next/headers の再輸出（すべて）', "export * from 'next/headers';", 'no-restricted-imports'],
+    ['headers の再輸出', "export { headers } from 'next/headers';", 'no-restricted-syntax'],
+    ['headers の別名', "import { headers as h } from 'next/headers';\nexport const a = async () => (await h()).get('x-nonce');", 'no-restricted-syntax'],
+    ['headers の受け渡し', `${head}export const a = headers;`, 'no-restricted-syntax'],
+    ['ヘッダー全体の受け渡し', `${head}export const a = async () => await headers();`, 'no-restricted-syntax'],
+    ['Cookie のヘッダー', `${head}export const a = async () => (await headers()).get('cookie');`, 'no-restricted-syntax'],
+    ['Host のヘッダー', `${head}export const a = async () => (await headers()).get('host');`, 'no-restricted-syntax'],
+    ['変数で渡した名前', `${head}export const a = async (name: string) => (await headers()).get(name);`, 'no-restricted-syntax'],
+    ['get のほかの読み方', `${head}export const a = async () => [...(await headers()).entries()];`, 'no-restricted-syntax'],
+    // ほかの読み口に許したものと、ほかの紹介ページの制限は今までどおり落とす
+    ['next/server', "import { NextRequest } from 'next/server';\nexport const a = NextRequest;", 'no-restricted-imports'],
+    ['next/script', "import Script from 'next/script';\nexport const a = Script;", 'no-restricted-imports'],
+    ['env を直接', "import { env } from '@/lib/env';\nexport const a = env;", 'no-restricted-imports'],
+    ['fetch', "export const a = () => fetch('/api/x');", 'no-restricted-globals'],
+  ];
+
+  it.each(cases)(
+    '%s',
+    async (_name, code, rule) => {
+      expect(await ruleIds(code, REQUEST_FILE)).toContain(rule);
+    },
+    LINT_TIMEOUT_MS,
+  );
+});
+
+describe('アクセス解析のタグ（LandingAnalytics.tsx）で落ちる書き方', () => {
+  // このファイルだけは next/script を読み込めるが、<Script> として描くほかの使い方と、ほかの紹介ページの制限は今までどおり落とす
+  const cases: [string, string, string][] = [
+    ['直接 script を足す関数', "import { handleClientScriptLoad } from 'next/script';\nexport const a = handleClientScriptLoad;", 'no-restricted-imports'],
+    ['next/script の名前空間での読み込み', "import * as all from 'next/script';\nexport const a = all;", 'no-restricted-imports'],
+    ['Script の受け渡し', "import Script from 'next/script';\nexport const a = Script;", 'no-restricted-syntax'],
+    ['Script の別名', "import Other from 'next/script';\nexport const a = Other;", 'no-restricted-syntax'],
+    ['next/script の再輸出', "export { default as Other } from 'next/script';", 'no-restricted-syntax'],
+    ['next/headers', "import { headers } from 'next/headers';\nexport const a = headers;", 'no-restricted-imports'],
+    ['env を直接', "import { env } from '@/lib/env';\nexport const a = env;", 'no-restricted-imports'],
+    ['window', 'export const a = () => window.name;', 'no-restricted-globals'],
+  ];
+
+  it.each(cases)(
+    '%s',
+    async (_name, code, rule) => {
+      expect(await ruleIds(code, ANALYTICS_FILE)).toContain(rule);
+    },
+    LINT_TIMEOUT_MS,
+  );
+});
+
+describe('アクセス解析のために許した読み込みが、ほかの紹介ページのファイルへ広がらない', () => {
+  // 読み口のファイルでなら通る書き方でも、ほかのファイルでは落とす
+  const headersCode = "import { headers } from 'next/headers';\nexport const a = async () => (await headers()).get('x-nonce');";
+  const scriptCode = 'import Script from \'next/script\';\nexport const a = <Script src="/x.js" />;';
+
+  it(
+    'それぞれの読み口のファイルでは通る',
+    async () => {
+      expect(await ruleIds(headersCode, REQUEST_FILE)).toEqual([]);
+      expect(await ruleIds(scriptCode, ANALYTICS_FILE)).toEqual([]);
+    },
+    LINT_TIMEOUT_MS,
+  );
+
+  it.each([
+    ['page.tsx', LANDING_PAGE],
+    ['公開元 URL の読み口', ORIGIN_FILE],
+    ['QR の読み口', QR_FILE],
+    ['ほかの紹介ページのファイル', LANDING_FILE],
+  ])(
+    '%s では、どちらも落ちる',
+    async (_name, filePath) => {
+      expect(await ruleIds(headersCode, filePath)).toContain('no-restricted-imports');
+      expect(await ruleIds("import Script from 'next/script';\nexport const a = Script;", filePath)).toContain('no-restricted-imports');
     },
     LINT_TIMEOUT_MS,
   );

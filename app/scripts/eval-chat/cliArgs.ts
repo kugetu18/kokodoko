@@ -32,10 +32,17 @@ run のオプション:
   --limit <N|all>            問題数（既定 ${DEFAULT_LIMIT}。種類ごとに均等に抜く。all で全問）
   --include-all <種類,...>   先に全問を入れる問題の種類（カンマ区切り。例 multilingual,none）。残りの枠は
                              ほかの種類から均等に埋める。limit が足りなければ、挙げた種類の中から均等に抜く
-                             foreignNone（外国語の該当なし 24 問）と foreignPlace（外国語で案内所 6 問）は、
-                             ここで挙げたときだけ選ぶ（--limit all でも）。例:
+                             foreignNone（外国語の該当なし 24 問）・foreignPlace（外国語で案内所 6 問）・
+                             nonPlace（種類の判定 36 問: 場所を聞かない質問と、まぎらわしい質問。日英中韓
+                             9 問ずつ）・groundedFact（時間・料金がナレッジにある質問 10 問。この問題の
+                             ときだけナレッジが当たる）は、ここで挙げたときだけ選ぶ（--limit all でも）。nonPlace と groundedFact は
+                             スキーマ適合率・refusal・遅延・費用など全チャットの指標には含める。例:
                                --include-all foreignNone,foreignPlace --limit 30（その 30 問だけ）
-                               --include-all multilingual,foreignNone,foreignPlace --limit 60（外国語の 60 問だけ）
+                               --include-all multilingual,foreignNone,foreignPlace --limit 60
+                                 （外国語の場所と該当なしの 60 問だけ）
+                               --include-all nonPlace --limit 36（その 36 問だけ）
+                               --include-all nonPlace --limit all（指定なしの全問 324 問に足して 360 問）
+                               --include-all nonPlace,groundedFact --limit all（さらに 10 問足して 370 問）
   --runs <N>                 同じ問題を流す回数（既定 ${DEFAULT_RUNS}）
   --seed <N>                 データと問題のシード（既定 20261001）
   --label <文字列>           run.json と比較表に載せる名札

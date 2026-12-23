@@ -11,6 +11,8 @@
  * 「0 件」「未設定」「障害」を型の上で区別するため、none の実装も空配列は返さない。
  */
 
+import type { QuestionKind } from '@/lib/chat/questionKind';
+
 /** チャットのエラー 4 種（運用画面の「エラーになった質問」一覧の対象）。 */
 export const CHAT_ERROR_EVENTS = [
   'chat.max_tokens_truncated',
@@ -34,6 +36,8 @@ export interface ChatLogEntry {
   // Cloud Logging は空の配列を保存しないので、ピンが 0 本の回答では無い。
   checkedSpotIds?: string[];
   fallbackSpotIdUsed?: string | null;
+  // 質問の種類。種類を記録していない古い記録では無い。
+  questionKind?: QuestionKind;
 }
 
 // 「エラーになった質問」一覧用。表示時に種別バッジを出すため event を必ず保持する。

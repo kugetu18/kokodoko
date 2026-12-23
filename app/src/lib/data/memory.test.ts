@@ -489,3 +489,21 @@ describe('chatControl', () => {
     expect(createMemoryRepositories().dumpVisitorUsage()).toEqual({});
   });
 });
+
+describe('id の無いレコード', () => {
+  const MESSAGE = 'memory repository: record has no id';
+
+  it.each([
+    ['id が無いレコード', { name: 'エリア', createdAt: 1 } as unknown as Area],
+    ['id が空文字のレコード', area('', 1)],
+    ['id が数値のレコード', { ...area('a1', 1), id: 1 } as unknown as Area],
+  ])('%sの初期データは例外', (_label, record) => {
+    expect(() => createMemoryRepositories({ areas: [record] })).toThrow(MESSAGE);
+  });
+
+  it('id が空のレコードは save でも例外にし、何も保存しない', async () => {
+    const repos = createMemoryRepositories();
+    await expect(repos.areas.save(area('', 1))).rejects.toThrow(MESSAGE);
+    expect(await repos.areas.list()).toEqual([]);
+  });
+});

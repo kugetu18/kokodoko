@@ -5,6 +5,8 @@
  * - 新しい画像の保存・記録の更新・古い画像の削除を、正しい順番で行い、記録が指している画像は消さない。
  */
 import type { BlobStore } from '@/lib/blob/types';
+import { formatError } from '@/lib/chat/errors';
+import { logger } from '@/lib/logger';
 import { ImageConversionBusyError, ImageInputError, convertImage, type ConvertedImage, type ImagePurpose } from './convert';
 import { VERSIONED_IMAGE_CACHE_CONTROL } from './keys';
 import { SerialQueueTimeoutError, runSerially } from './serial';
@@ -28,6 +30,9 @@ export const IMAGE_BUSY_MESSAGE = '画像の処理が混み合っています。
  */
 export const IMAGE_TARGET_WAIT_MS = 10_000;
 
+/** 警告のログに載せる、失敗の文言。 */
+const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
 export type ConvertForUploadResult =
   | { ok: true; image: ConvertedImage }
   | { ok: false; status: 400 | 500 | 503; error: string };
@@ -43,17 +48,17 @@ export type ConvertForUploadResult =
 export async function convertForUpload(
   bytes: Uint8Array,
   purpose: ImagePurpose,
-  logPrefix: string,
+  logSource: string,
 ): Promise<ConvertForUploadResult> {
   try {
     return { ok: true, image: await convertImage(bytes, purpose) };
   } catch (err) {
     if (err instanceof ImageInputError) return { ok: false, status: 400, error: err.message };
     if (err instanceof ImageConversionBusyError) {
-      console.warn(`${logPrefix} image conversion queue is busy:`, err);
+      await logger.warn({ event: 'image.conversion_busy', source: logSource, error: messageOf(err) });
       return { ok: false, status: 503, error: IMAGE_BUSY_MESSAGE };
     }
-    console.error(`${logPrefix} image conversion failed:`, err);
+    await logger.error({ event: 'image.conversion_failed', source: logSource, error: formatError(err) });
     return { ok: false, status: 500, error: IMAGE_CONVERSION_FAILED_MESSAGE };
   }
 }
@@ -86,26 +91,40 @@ export async function deleteImageUnlessReferenced(input: {
   blobs: BlobStore;
   key: string;
   readCurrentKey: () => Promise<string | undefined>;
-  logPrefix: string;
+  /** ログの source に出す、呼び出し元（例：'spots:[id]:image:POST'）。 */
+  logSource: string;
   /** ログに出す、何の削除か（例：'previous image'）。 */
   what: string;
 }): Promise<void> {
-  const { blobs, key, readCurrentKey, logPrefix, what } = input;
+  const { blobs, key, readCurrentKey, logSource, what } = input;
   let current: string | undefined;
   try {
     current = await readCurrentKey();
   } catch (err) {
-    console.warn(`${logPrefix} kept ${what} because the record could not be re-read:`, key, err);
+    await logger.warn({
+      event: 'image.delete_skipped',
+      source: logSource,
+      reason: 'reread_failed',
+      target: what,
+      key,
+      error: messageOf(err),
+    });
     return;
   }
   if (current === key) {
-    console.warn(`${logPrefix} kept ${what} because the record refers to it:`, key);
+    await logger.warn({
+      event: 'image.delete_skipped',
+      source: logSource,
+      reason: 'still_referenced',
+      target: what,
+      key,
+    });
     return;
   }
   try {
     await blobs.delete(key);
   } catch (err) {
-    console.warn(`${logPrefix} failed to delete ${what}:`, err);
+    await logger.warn({ event: 'image.delete_failed', source: logSource, target: what, key, error: messageOf(err) });
   }
 }
 
@@ -120,7 +139,8 @@ export interface ReplaceStoredImageInput<T> {
   readCurrentKey: () => Promise<string | undefined>;
   /** 記録（DB）を新しいキーに更新する処理。 */
   commit: () => Promise<T>;
-  logPrefix: string;
+  /** ログの source に出す、呼び出し元。 */
+  logSource: string;
 }
 
 /**
@@ -131,7 +151,7 @@ export interface ReplaceStoredImageInput<T> {
  * - 中身が同じ画像を登録し直すとキーも同じになるので、新しい画像も古い画像も消さない。
  */
 export async function replaceStoredImage<T>(input: ReplaceStoredImageInput<T>): Promise<T> {
-  const { blobs, key, image, previousKey, readCurrentKey, commit, logPrefix } = input;
+  const { blobs, key, image, previousKey, readCurrentKey, commit, logSource } = input;
   await blobs.put(key, image.bytes, {
     contentType: image.contentType,
     cacheControl: VERSIONED_IMAGE_CACHE_CONTROL,
@@ -147,7 +167,7 @@ export async function replaceStoredImage<T>(input: ReplaceStoredImageInput<T>): 
         blobs,
         key,
         readCurrentKey,
-        logPrefix,
+        logSource,
         what: 'the new image after the record update failed',
       });
     }
@@ -156,7 +176,7 @@ export async function replaceStoredImage<T>(input: ReplaceStoredImageInput<T>): 
 
   // 記録が新しい画像を指した後で、古い画像を消す
   if (previousKey && previousKey !== key) {
-    await deleteImageUnlessReferenced({ blobs, key: previousKey, readCurrentKey, logPrefix, what: 'previous image' });
+    await deleteImageUnlessReferenced({ blobs, key: previousKey, readCurrentKey, logSource, what: 'previous image' });
   }
   return result;
 }

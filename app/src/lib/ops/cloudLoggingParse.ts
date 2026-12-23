@@ -4,6 +4,7 @@
  * SDK も環境変数も使わない純粋な関数だけを置く（cloudLoggingChatLogQuery.ts から使う）。
  * フィルタ構文は Cloud Logging の Logging query language。
  */
+import { normalizeQuestionKind } from '@/lib/chat/questionKind';
 import { CHAT_ERROR_EVENTS } from './types';
 import type { ChatErrorLogEntry, ChatLogEntry } from './types';
 
@@ -101,6 +102,10 @@ export function parseEntry(entry: RawLogEntry): ChatLogEntry {
   } else {
     fallbackSpotIdUsed = undefined;
   }
+  // 項目があれば、知らない値や型違いも「不明」にして付ける。項目の無い記録には付けない
+  // （最近の質問やエラーの一覧でも使う関数なので、無いものを補わない）。
+  const questionKind =
+    data.questionKind === undefined ? undefined : normalizeQuestionKind(data.questionKind);
 
   return {
     insertId: entry.insertId ?? '',
@@ -112,6 +117,7 @@ export function parseEntry(entry: RawLogEntry): ChatLogEntry {
     ...(estimatedCostJpy !== undefined ? { estimatedCostJpy } : {}),
     ...(checkedSpotIds !== undefined ? { checkedSpotIds } : {}),
     ...(fallbackSpotIdUsed !== undefined ? { fallbackSpotIdUsed } : {}),
+    ...(questionKind !== undefined ? { questionKind } : {}),
   };
 }
 

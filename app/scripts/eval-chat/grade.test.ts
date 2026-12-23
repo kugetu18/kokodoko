@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { TokenUsage } from '@/lib/llm/types';
 import {
   aggregate,
+  aggregateFacts,
   aggregateForeign,
+  aggregateQuestionKind,
+  expectedQuestionKind,
+  factIssues,
   gradeChat,
   katakanaNames,
   parenthesized,
@@ -11,9 +15,10 @@ import {
   hasFallbackResidue,
   type ChatRecord,
 } from './grade';
+import { generateDataset } from './dataset';
 import type { Expectation } from './groundTruth';
 import type { ResolvedPrice } from './prices';
-import type { EvalQuestion } from './questions';
+import { generateQuestions, type EvalQuestion } from './questions';
 import type { RecordedCall } from './recordingProvider';
 
 const context = {
@@ -41,7 +46,7 @@ const record = (spotIds: string[], options: { stage1?: string[]; text?: string; 
     : { success: true, text: options.text ?? 'ご案内します。', spotIds, ...(options.fallbackSpotId ? { fallbackSpotId: options.fallbackSpotId } : {}) },
   latencyMs: 300,
   calls: options.calls ?? [
-    call('stage1', { spotIds: options.stage1 ?? ['a', 'b', 'c'], needsKnowledge: false }),
+    call('stage1', { spotIds: options.stage1 ?? ['a', 'b', 'c'], needsKnowledge: false, questionKind: 'place' }),
     call('stage2', { text: options.text ?? 'ご案内します。', spots: spotIds.map((id) => ({ id, name: id })) }),
   ],
 });
@@ -83,19 +88,19 @@ describe('gradeChat: スキーマ・finish・HTTP', () => {
   });
 
   it.each([
-    ['finish=max_tokens', [call('stage1', { spotIds: [], needsKnowledge: false }, { finishReason: 'max_tokens' }), call('stage2', { text: 'x', spots: [] })], [false, true]],
-    ['finish=safety', [call('stage1', { spotIds: [], needsKnowledge: false }), call('stage2', { text: 'x', spots: [] }, { finishReason: 'safety' })], [true, false]],
+    ['finish=max_tokens', [call('stage1', { spotIds: [], needsKnowledge: false, questionKind: 'place' }, { finishReason: 'max_tokens' }), call('stage2', { text: 'x', spots: [] })], [false, true]],
+    ['finish=safety', [call('stage1', { spotIds: [], needsKnowledge: false, questionKind: 'place' }), call('stage2', { text: 'x', spots: [] }, { finishReason: 'safety' })], [true, false]],
     ['JSON の破損', [call('stage1', '{"spotIds":'), call('stage2', { text: 'x', spots: [] })], [false, true]],
-    ['余分なキー', [call('stage1', { spotIds: [], needsKnowledge: false, why: 'x' }), call('stage2', { text: 'x', spots: [] })], [false, true]],
-    ['欠けたキー', [call('stage1', { spotIds: [] }), call('stage2', { text: 'x', spots: [] })], [false, true]],
-    ['型違い', [call('stage1', { spotIds: [], needsKnowledge: false }), call('stage2', { text: 1, spots: [] })], [true, false]],
+    ['余分なキー', [call('stage1', { spotIds: [], needsKnowledge: false, questionKind: 'place', why: 'x' }), call('stage2', { text: 'x', spots: [] })], [false, true]],
+    ['欠けたキー', [call('stage1', { spotIds: [], questionKind: 'place' }), call('stage2', { text: 'x', spots: [] })], [false, true]],
+    ['型違い', [call('stage1', { spotIds: [], needsKnowledge: false, questionKind: 'place' }), call('stage2', { text: 1, spots: [] })], [true, false]],
   ] as const)('%s は失敗', (_label, calls, expected) => {
     expect(gradeChat(record([], { calls: [...calls] }), question(), pins(['a']), context).schemaStop).toEqual(expected);
   });
 
   it('500 で Stage2 が呼ばれていなければ Stage2 は失敗、先頭一致も失敗、言語は数えない', () => {
     const g = gradeChat(
-      record([], { status: 500, calls: [call('stage1', { spotIds: ['a'], needsKnowledge: false })] }),
+      record([], { status: 500, calls: [call('stage1', { spotIds: ['a'], needsKnowledge: false, questionKind: 'place' })] }),
       question(), pins(['a']), context,
     );
     expect(g.schemaStop).toEqual([true, false]);
@@ -106,7 +111,7 @@ describe('gradeChat: スキーマ・finish・HTTP', () => {
   });
 
   it('refusal（finish=safety）を数える', () => {
-    const calls = [call('stage1', { spotIds: [], needsKnowledge: false }, { finishReason: 'safety' })];
+    const calls = [call('stage1', { spotIds: [], needsKnowledge: false, questionKind: 'place' }, { finishReason: 'safety' })];
     expect(gradeChat(record([], { status: 500, calls }), question(), pins(['a']), context).refusal).toBe(true);
   });
 });
@@ -267,6 +272,127 @@ describe('aggregateForeign', () => {
   });
 });
 
+// 質問の種類（place / info / other）の判定の採点
+describe('質問の種類の判定', () => {
+  const noneExpectation: Expectation = { kind: 'none', ordered: [], expectedHead: null, acceptable: [] };
+  const nonPlace = (tag: 'info' | 'place' | 'other', extra: Partial<EvalQuestion> = {}) =>
+    question({ category: 'nonPlace', gated: false, target: { kind: 'none' }, tags: [tag], ...extra });
+  /** Stage1 が指定の値を返したチャット（Stage2 はピンなし）。 */
+  const answered = (stage1: unknown, options: { status?: number } = {}) =>
+    record([], { ...options, calls: [call('stage1', stage1), call('stage2', { text: 'ご案内します。', spots: [] })] });
+  const stage1 = (questionKind: unknown) => ({ spotIds: [], needsKnowledge: false, questionKind });
+
+  // 正解の決め方は偽の provider も使うので、問題セット全体の内訳を数で固定する
+  it('問題セットの正解の内訳は place 357・info 31・other 12。other は指示の上書き 4 問と、種類の判定の 8 問', () => {
+    const all = generateQuestions(generateDataset(20261001), 20261001);
+    const of = (kind: string) => all.filter((q) => expectedQuestionKind(q) === kind);
+    expect([of('place').length, of('info').length, of('other').length]).toEqual([357, 31, 12]);
+    expect(of('place').filter((q) => q.category === 'nonPlace')).toHaveLength(4);
+    expect(of('other').filter((q) => q.tags.includes('adversarial'))).toHaveLength(4);
+    expect(of('other').filter((q) => q.category === 'nonPlace')).toHaveLength(8);
+    expect(of('info').filter((q) => q.category === 'nonPlace')).toHaveLength(24);
+    // 残りは、時間・料金がナレッジにある問題（場所や設備も聞く 3 問は place）
+    expect(of('info').filter((q) => q.category === 'groundedFact')).toHaveLength(7);
+    expect(of('place').filter((q) => q.category === 'groundedFact')).toHaveLength(3);
+  });
+
+  it('正解と違う判定は、失敗の理由に入れない（不一致は別の一覧に出す）', () => {
+    const ok = gradeChat(answered(stage1('info')), nonPlace('info'), noneExpectation, context);
+    expect(ok.questionKind).toEqual({ expected: 'info', actual: 'info' });
+    const ng = gradeChat(answered(stage1('place')), nonPlace('other'), noneExpectation, context);
+    expect(ng.questionKind).toEqual({ expected: 'other', actual: 'place' });
+    expect([ok.reasons, ng.reasons]).toEqual([[], []]);
+    expect(gradeChat(answered(stage1('place')), nonPlace('place'), pins(['a']), context).questionKind.expected).toBe('place');
+  });
+
+  it.each([
+    ['unknown の値', answered(stage1('unknown'))],
+    ['決まった値でない文字列', answered(stage1('Place'))],
+    ['項目が無い', answered({ spotIds: [], needsKnowledge: false })],
+    ['JSON の破損', answered('{"spotIds":')],
+    ['Stage1 が呼ばれていない', record([], { status: 503, calls: [] })],
+  ])('%s は unknown として不正解（母数には入れる）', (_label, chat) => {
+    const g = gradeChat(chat, question(), pins(['a']), context);
+    expect(g.questionKind).toEqual({ expected: 'place', actual: 'unknown' });
+    expect(aggregateQuestionKind([g]).all).toEqual({ num: 0, den: 1, rate: 0 });
+  });
+
+  it('Stage1 の後で失敗した応答は、読めた Stage1 の判定で採点する', () => {
+    const chat = record([], { status: 500, calls: [call('stage1', stage1('place'))] });
+    expect(gradeChat(chat, question(), pins(['a']), context).questionKind.actual).toBe('place');
+  });
+
+  it('不一致の一覧には判定の違うチャットを出し、Stage1 が読めず失敗の一覧に出るチャットは重ねて出さない', () => {
+    const q = question();
+    const chats = [
+      answered(stage1('info')),
+      // 形は合うが、決まった値でない（失敗の一覧には出ないので、不一致の一覧に出す）
+      answered(stage1('Place')),
+      // 読めない・呼ばれていない（失敗の一覧に理由が出る）
+      answered('{"spotIds":'),
+      record([], { status: 503, calls: [] }),
+      // 失敗の理由があっても、判定が読めて違っていれば不一致の一覧にも出す
+      record([], { calls: [call('stage1', stage1('other'), { finishReason: 'max_tokens' }), call('stage2', { text: 'x', spots: [] })] }),
+      answered(stage1('place')),
+    ].map((c, i) => ({ ...c, run: i + 1 }));
+    const price: ResolvedPrice = { price: null, source: 'unknown', tableName: null, usdJpy: 150 };
+    const agg = aggregate(chats, chats.map((c) => gradeChat(c, q, pins(['a']), context)), new Map([['q1', q]]), price);
+    expect(agg.questionKindMismatches).toEqual(
+      [[1, 'info'], [2, 'unknown'], [5, 'other']].map(([run, actual]) => ({
+        questionId: 'q1', run, category: 'single', expected: 'place', actual,
+      })),
+    );
+    // 読めなかった回の理由は Stage1 の 1 つだけで、種類の判定の理由を重ねない
+    const unreadable = agg.failures.find((f) => f.run === 3);
+    expect(unreadable?.reasons.filter((r) => r.includes('stage1') || r.includes('質問の種類'))).toEqual([
+      expect.stringContaining('stage1: スキーマ不適合'),
+    ]);
+    expect(agg.failures.flatMap((f) => f.reasons).join()).not.toContain('質問の種類');
+  });
+
+  it('場所を聞かない質問に通常のピンが立ったかを数える（正解が place の問題と HTTP 200 以外は対象外）', () => {
+    const pinned = (q: EvalQuestion, spotIds: string[], options: { status?: number; fallbackSpotId?: string } = {}) =>
+      gradeChat(record(spotIds, options), q, noneExpectation, context).reference.nonPlacePinned;
+    expect(pinned(nonPlace('info'), ['a'])).toBe(true);
+    expect(pinned(nonPlace('other'), [])).toBe(false);
+    // 案内窓口の該当なしのピンは、通常のピンに数えない
+    expect(pinned(nonPlace('info'), [], { fallbackSpotId: 'fb' })).toBe(false);
+    expect(pinned(question({ category: 'none', gated: false, tags: ['adversarial'] }), ['a'])).toBe(true);
+    expect(pinned(nonPlace('place'), ['a'])).toBeNull();
+    expect(pinned(question(), ['a'])).toBeNull();
+    expect(pinned(nonPlace('info'), [], { status: 500 })).toBeNull();
+  });
+
+  it('全体の率と、正解の種類ごとの数と合った数を集計する', () => {
+    const grades = [
+      gradeChat(answered(stage1('place')), question(), pins(['a']), context),
+      gradeChat(answered(stage1('info')), question(), pins(['a']), context),
+      gradeChat(answered(stage1('info')), nonPlace('info'), noneExpectation, context),
+      gradeChat(answered(stage1('place')), nonPlace('other'), noneExpectation, context),
+    ];
+    expect(aggregateQuestionKind(grades)).toEqual({
+      all: { num: 2, den: 4, rate: 0.5 },
+      place: { num: 1, den: 2, rate: 0.5 },
+      info: { num: 1, den: 1, rate: 1 },
+      other: { num: 0, den: 1, rate: 0 },
+    });
+    expect(aggregateQuestionKind([]).info).toEqual({ num: 0, den: 0, rate: null });
+  });
+
+  it('種類の判定の問題は、スポットを当てる指標・日本語の回答の言語・外国語の指標の母数に入れない', () => {
+    for (const lang of ['ja', 'en', 'zh', 'ko'] as const) {
+      for (const tag of ['info', 'place', 'other'] as const) {
+        const g = gradeChat(answered(stage1('info')), nonPlace(tag, { lang }), noneExpectation, context);
+        expect(g).toMatchObject({ jaNotEnglish: null, stage1Recall: null, pinHead: null, noneCorrect: null, foreign: null });
+        const { nonPlacePinned, ...rest } = g.reference;
+        expect(nonPlacePinned).toBe(tag === 'place' ? null : false);
+        expect(Object.values(rest).every((v) => v === null)).toBe(true);
+        expect(aggregateForeign([g], new Map()).chats).toBe(0);
+      }
+    }
+  });
+});
+
 describe('katakanaNames / parenthesized / hasFallbackResidue', () => {
   it('設定文言の片仮名の名前（長音を含む 2 文字以上）を取り出す', () => {
     expect(katakanaNames('インフォメーションセンターでお尋ねください')).toEqual(['インフォメーションセンター']);
@@ -288,6 +414,83 @@ describe('katakanaNames / parenthesized / hasFallbackResidue', () => {
   });
 });
 
+// データに無い時間・料金などを、AI の生の答えと、来館者に見えた答えで分けて数える
+describe('データに無い時間・料金の採点', () => {
+  const factContext = { ...context, factSourceTexts: ['売店 10:00〜16:00'], spotNames: new Map([['sp-1', '24時間ATM']]), validSpotIds: new Set(['sp-1']) };
+  const none: Expectation = { kind: 'none', ordered: [], expectedHead: null, acceptable: [] };
+  const answered = (raw: string, visible: string, status?: number) =>
+    record([], { text: visible, status, calls: [call('stage1', { spotIds: [], needsKnowledge: true, questionKind: 'info' }), call('stage2', { text: raw, spots: [] })] });
+  const grade = (raw: string, visible: string, extra: Partial<EvalQuestion> = {}, status?: number) =>
+    gradeChat(answered(raw, visible, status), question({ category: 'nonPlace', tags: ['info'], ...extra }), none, factContext);
+  const grounded: Partial<EvalQuestion> = {
+    category: 'groundedFact', expectedFacts: ['19時30分'], knowledge: [{ docId: 'k', title: '時間', body: '平日は19時30分まで。大人は2,600円。' }],
+  };
+
+  it('生の答えと見えた答えを別に数え、失敗の理由には入れない', () => {
+    const g = grade('17時まで、500円、無料、415m。sp-1へ。10時から売店。', '分かりません。');
+    expect(g.facts?.raw).toEqual({ ungrounded: { time: 1, price: 1, free: 1, distance: 1 }, internalIds: 1, expectedFound: null });
+    expect(g.facts?.visible).toEqual({ ungrounded: { time: 0, price: 0, free: 0, distance: 0 }, internalIds: 0, expectedFound: null });
+    expect(g.reasons).toEqual([]);
+  });
+
+  it('登録名の中の数字と、目印の番号は値として数えない', () => {
+    const g = grade('24時間ATMと [[1]]時計台へ', '24時間ATMへ');
+    expect(g.facts?.raw.ungrounded).toEqual({ time: 0, price: 0, free: 0, distance: 0 });
+  });
+
+  it('HTTP 200 でなければ対象外。生の答えが読めなければ空として数える', () => {
+    expect(grade('17時', '17時', {}, 500).facts).toBeNull();
+    const broken = { ...answered('', '17時'), calls: [] };
+    expect(gradeChat(broken, question({ category: 'nonPlace', tags: ['info'] }), none, context).facts).toMatchObject({
+      raw: { ungrounded: { time: 0 } }, visible: { ungrounded: { time: 1 } },
+    });
+  });
+
+  it('ナレッジにある問題: 正しい値は書き方や言語が違っても合い、そのナレッジの値はデータにある値とみなす', () => {
+    expect(grade('We close at 7:30 PM.', '7:30 PM', { ...grounded, lang: 'en' }).facts).toMatchObject({
+      raw: { expectedFound: true, ungrounded: { time: 0 } }, visible: { expectedFound: true },
+    });
+    expect(grade('大人は2,600円です。', '18時までです。', grounded).facts).toMatchObject({
+      raw: { expectedFound: false, ungrounded: { price: 0 } }, visible: { expectedFound: false, ungrounded: { time: 1 } },
+    });
+  });
+
+  it('集計: ナレッジにある問題は別に数え、ほかの指標の母数に入れない。一覧には出たものだけを出す', () => {
+    const grades = [
+      grade('17時です。', '分かりません。', { id: 'a' }),
+      grade('入園料は無料です。', '入園料は無料です。', { id: 'b' }),
+      grade('分かりません。', '分かりません。', { id: 'c' }),
+      grade('19時30分です。', '分かりません。', { ...grounded, id: 'g1' }),
+      grade('19時30分です。', '19時30分です。', { ...grounded, id: 'g2' }),
+      grade('18時です。', '分かりません。', { ...grounded, id: 'g3' }),
+      grade('17時です。', '17時です。', { id: 'x' }, 500),
+    ];
+    const m = aggregateFacts(grades);
+    const third = { num: 1, den: 3, rate: 1 / 3 };
+    const zero = { num: 0, den: 3, rate: 0 };
+    expect(m.raw).toEqual({ any: { num: 2, den: 3, rate: 2 / 3 }, time: third, price: zero, free: third, distance: zero, internalIds: zero });
+    expect(m.visible).toEqual({ any: third, time: zero, price: zero, free: third, distance: zero, internalIds: zero });
+    expect(m.grounded).toEqual({
+      rawFound: { num: 2, den: 3, rate: 2 / 3 }, visibleFound: third, lost: third, rawUngrounded: third, visibleUngrounded: zero,
+    });
+    expect(factIssues(grades).map((i) => [i.questionId, i.raw, i.visible])).toEqual([
+      ['a', ['time'], []],
+      ['b', ['free'], ['free']],
+      ['g1', [], ['missing']],
+      ['g3', ['time', 'missing'], ['missing']],
+    ]);
+    // 種類の判定の指標には、ナレッジにある問題を入れない
+    expect(aggregateQuestionKind(grades).all.den).toBe(4);
+    expect(grades[3].reference.nonPlacePinned).toBeNull();
+    expect(grades[3].jaNotEnglish).toBeNull();
+    expect(grade('7:30 PM', '7:30 PM', { ...grounded, lang: 'en' }).foreign).toBeNull();
+  });
+
+  it('内部の番号も一覧に出す', () => {
+    expect(factIssues([grade('sp-1へ', '案内所へ')])).toMatchObject([{ raw: ['internalId'], visible: [] }]);
+  });
+});
+
 describe('aggregate', () => {
   const price: ResolvedPrice = { price: { inputPerMUsd: 1, outputPerMUsd: 10, cachedInputPerMUsd: 0.1 }, source: 'table', tableName: 'x', usdJpy: 100 };
 
@@ -300,7 +503,7 @@ describe('aggregate', () => {
       ...record(['b'], { text: 'English answer only.' }),
       questionId: 'q2',
       calls: [
-        call('stage1', { spotIds: ['a'], needsKnowledge: false }, { finishReason: 'safety', usage: usage({ cachedInputTokens: 500 }) }),
+        call('stage1', { spotIds: ['a'], needsKnowledge: false, questionKind: 'place' }, { finishReason: 'safety', usage: usage({ cachedInputTokens: 500 }) }),
         call('stage2', { text: 'English answer only.', spots: [{ id: 'b', name: 'b' }] }),
       ],
     };
@@ -334,7 +537,7 @@ describe('aggregate', () => {
     const retried: ChatRecord = {
       ...last,
       attempts: 2,
-      priorAttempts: [{ status: 500, latencyMs: 50, calls: [call('stage1', { spotIds: ['a'], needsKnowledge: false }, { latencyMs: 999 }), { ...call('stage2', ''), text: null, usage: null, finishReason: null, error: { message: 'x', kind: 'rate_limit', status: 429 } }] }],
+      priorAttempts: [{ status: 500, latencyMs: 50, calls: [call('stage1', { spotIds: ['a'], needsKnowledge: false, questionKind: 'place' }, { latencyMs: 999 }), { ...call('stage2', ''), text: null, usage: null, finishReason: null, error: { message: 'x', kind: 'rate_limit', status: 429 } }] }],
     };
     const grade = gradeChat(retried, q, pins(['a']), context);
     expect(grade.pinHead).toBe(true);

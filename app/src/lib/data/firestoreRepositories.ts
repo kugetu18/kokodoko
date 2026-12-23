@@ -21,6 +21,7 @@ import {
 } from 'firebase-admin/firestore';
 import type { KnowledgeIndexRecord } from '@/lib/search/types';
 import { getAdminApp } from '@/lib/admin/firebase';
+import { logger } from '@/lib/logger';
 import {
   normalizeArea,
   normalizeKnowledgeDoc,
@@ -113,7 +114,8 @@ export function normalizeKnowledgeIndexRecord(data: unknown): KnowledgeIndexReco
     !isNonEmptyString(raw.contentHash) ||
     typeof raw.updatedAt !== 'number'
   ) {
-    console.warn('[knowledgeIndex] 必須フィールドが欠けた索引レコードを除外しました:', {
+    void logger.warn({
+      event: 'knowledge_index.invalid_record',
       docId: typeof raw.docId === 'string' ? raw.docId : null,
     });
     return null;
@@ -136,7 +138,7 @@ export function normalizeKnowledgeIndexRecord(data: unknown): KnowledgeIndexReco
     ) {
       record.embedding = { model: emb.model, dims: emb.dims, vector: emb.vector as number[] };
     } else {
-      console.warn('[knowledgeIndex] 形式の不正な embedding を無視しました:', { docId: raw.docId });
+      void logger.warn({ event: 'knowledge_index.invalid_embedding', docId: raw.docId });
     }
   }
   return record;

@@ -26,7 +26,7 @@
  *  - 以降（検索クリア時）は behavior:'smooth' で滑らかに戻す。
  */
 import { useLayoutEffect, useRef, type RefObject } from 'react';
-import { centerPointScroll, computeCoverZoom, resolveMapAspectRatio } from './mapGeometry';
+import { MAX_ZOOM, centerPointScroll, computeCoverZoom, resolveMapAspectRatio } from './mapGeometry';
 import { prefersReducedMotion } from './useReducedMotion';
 
 interface Point {
@@ -89,7 +89,8 @@ export function useCenterOnAnchor({
 
     if (isFirst) {
       // 初回マウント: 横長マップは画面を埋める cover zoom へ切り替える
-      const cover = computeCoverZoom(el.clientWidth, el.clientHeight, mapAspectRatio);
+      // 実際の倍率は上限で切られるので、位置の計算にも切った後の値を使う（違う値で計算すると中央から外れる）
+      const cover = Math.min(computeCoverZoom(el.clientWidth, el.clientHeight, mapAspectRatio), MAX_ZOOM);
       if (cover > zoomRef.current + 1e-4) {
         // cover zoom 反映後（マップ wrapper の実寸確定後）に scroll を当てる
         pendingScrollRef.current = centerPointScroll(

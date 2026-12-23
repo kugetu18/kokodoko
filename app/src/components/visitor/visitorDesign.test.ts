@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-// 来館者画面の部品（TSX は試験から読み込めないので、ソースの文字列で確かめる）
+// 来館者画面の部品（最初の描画には出ない状態の class や、使わない色が残っていないかも見るので、ソースの文字列で確かめる）
 const VISITOR_DIR = __dirname;
 const COMPONENTS_DIR = join(VISITOR_DIR, '..');
 const SRC_DIR = join(COMPONENTS_DIR, '..');

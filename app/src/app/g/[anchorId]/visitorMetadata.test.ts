@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { visitorMetadata } from './visitorMetadata';
 
-// このディレクトリのファイルを読む（TSX は試験から読み込めないので、ソースの文字列で確かめる）
+// このディレクトリのファイルを読む（export の有無や分岐の書き方は描画の結果では分からないので、ソースの文字列で確かめる）
 function readSource(name: string): string {
   return readFileSync(join(__dirname, name), 'utf8');
 }

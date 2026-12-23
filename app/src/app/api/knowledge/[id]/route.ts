@@ -24,6 +24,7 @@ import {
   readJsonObject,
 } from '@/lib/adminInput';
 import { getBlobStore, getText } from '@/lib/blob';
+import { formatError } from '@/lib/chat/errors';
 import { getRepositories } from '@/lib/data';
 import {
   CONTENT_TOO_LONG_MESSAGE,
@@ -31,6 +32,7 @@ import {
   MAX_TITLE_CHARS,
   TITLE_TOO_LONG_MESSAGE,
 } from '@/lib/knowledge/paths';
+import { logger } from '@/lib/logger';
 import { GENERIC_UPSERT_FAILURE_MESSAGE, getKnowledgeSearch, KnowledgeSearchError } from '@/lib/search';
 import type { KnowledgeDoc } from '@/lib/types';
 
@@ -72,12 +74,12 @@ export async function GET(_request: NextRequest, { params }: Params) {
     const content = await loadKnowledgeContent(doc.gcsPath, doc.title);
     if (content === null) {
       // 記録はあるが本文が無い。ストアの内部の文言は返さず、この状態を表す固定の文言にする
-      console.error('[knowledge:GET id] body not found:', doc.gcsPath);
+      await logger.error({ event: 'knowledge.body_not_found', gcsPath: doc.gcsPath });
       return NextResponse.json({ success: false, error: 'knowledge body not found' }, { status: 500 });
     }
     return NextResponse.json({ success: true, doc, content });
   } catch (error) {
-    console.error('[knowledge:GET id] error:', error);
+    await logger.error({ event: 'knowledge.read_failed', error: formatError(error) });
     return serverError(error, 'failed to load knowledge');
   }
 }
@@ -130,9 +132,9 @@ export async function PATCH(request: NextRequest, { params }: Params) {
         syncedAt = Date.now();
       }
     } catch (err) {
-      console.error('[knowledge:PATCH] 索引への登録に失敗:', err);
+      await logger.error({ event: 'knowledge.index_failed', operation: 'update', error: formatError(err) });
       syncStatus = 'failed';
-      // KnowledgeSearchError 以外の失敗（設定の誤りなど）は固定文言にする。詳細は console.error にだけ出す。
+      // KnowledgeSearchError 以外の失敗（設定の誤りなど）は固定文言にする。詳細はログにだけ出す。
       syncError = err instanceof KnowledgeSearchError ? err.message : GENERIC_UPSERT_FAILURE_MESSAGE;
     }
 
@@ -146,7 +148,7 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     });
     return NextResponse.json({ success: true, doc: refreshed, content });
   } catch (error) {
-    console.error('[knowledge:PATCH] error:', error);
+    await logger.error({ event: 'knowledge.update_failed', error: formatError(error) });
     return serverError(error, 'failed to update knowledge');
   }
 }
@@ -166,7 +168,10 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
       await getBlobStore().delete(doc.gcsPath);
     } catch (e) {
       // 本文の削除失敗はログのみ（レコードは消して整合性を取る）
-      console.warn('[knowledge:DELETE] 本文の削除に失敗（続行）:', e);
+      await logger.warn({
+        event: 'knowledge.body_delete_failed',
+        error: e instanceof Error ? e.message : String(e),
+      });
     }
 
     // 3. Repository のレコード削除
@@ -174,7 +179,7 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
 
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error('[knowledge:DELETE] error:', error);
+    await logger.error({ event: 'knowledge.delete_failed', error: formatError(error) });
     return serverError(error, 'failed to delete knowledge');
   }
 }

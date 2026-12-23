@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureLogs } from '@/lib/auth/testing';
 import { __setBlobStoreForTest, getText } from '@/lib/blob';
 import { createMemoryBlobStore } from '@/lib/blob/memory';
 import { __setRepositoriesForTest } from '@/lib/data';
@@ -63,10 +64,10 @@ function del(id = 'k1') {
   return DELETE(new NextRequest(`http://localhost/api/knowledge/${id}`, { method: 'DELETE' }), params(id));
 }
 
+let logs: ReturnType<typeof captureLogs>;
+
 beforeEach(() => {
-  vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  logs = captureLogs();
 });
 
 afterEach(() => {
@@ -141,6 +142,9 @@ describe('PATCH /api/knowledge/[id]', () => {
     expect(text).not.toContain('secret-project');
     expect(JSON.parse(text).doc.syncError).toBe(UPSERT_NEUTRAL);
     expect((await repos.knowledgeDocs.get('k1'))?.syncError).toBe(UPSERT_NEUTRAL);
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'knowledge.index_failed', error: expect.objectContaining({ cause: expect.objectContaining({ message: INTERNAL }) }) }),
+    ]);
   });
 
   it('upsert が indexed を返すと synced と syncedAt で保存する', async () => {
@@ -174,7 +178,9 @@ describe('PATCH /api/knowledge/[id]', () => {
     expect(text).not.toContain('secret-project');
     expect(JSON.parse(text).doc).toMatchObject({ syncStatus: 'failed', syncError: GENERIC });
     expect((await repos.knowledgeDocs.get('k1'))?.syncError).toBe(GENERIC);
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('索引への登録に失敗'), expect.any(Error));
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'knowledge.index_failed', operation: 'update', error: expect.objectContaining({ message: INTERNAL }) }),
+    ]);
   });
 
   it('成功時は前回の syncError を消す', async () => {
@@ -278,6 +284,9 @@ describe('DELETE /api/knowledge/[id]', () => {
     const text = await res.text();
     expect(text).not.toContain('secret-project');
     expect(JSON.parse(text)).toEqual({ success: false, error: REMOVE_NEUTRAL });
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'knowledge.delete_failed', error: expect.objectContaining({ message: REMOVE_NEUTRAL, cause: expect.objectContaining({ message: INTERNAL }) }) }),
+    ]);
   });
 
   it('本文の削除に失敗してもレコードは消す', async () => {
@@ -288,6 +297,18 @@ describe('DELETE /api/knowledge/[id]', () => {
 
     expect(res.status).toBe(200);
     expect(await repos.knowledgeDocs.get('k1')).toBeNull();
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'knowledge.body_delete_failed', error: 'blob down' }),
+    ]);
+  });
+
+  it('本文の削除の失敗が Error でなくても、内容を残す', async () => {
+    const { blobs } = setup();
+    vi.spyOn(blobs, 'delete').mockRejectedValueOnce('raw failure');
+    expect((await del()).status).toBe(200);
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'knowledge.body_delete_failed', error: 'raw failure' }),
+    ]);
   });
 
   it('存在しなければ 404 で、索引には触れない', async () => {
@@ -350,7 +371,9 @@ describe('/api/knowledge/[id] の入力の検査と 500 の文言', () => {
     const text = await res.text();
     expect(text).not.toContain('secret-project');
     expect(JSON.parse(text)).toEqual({ success: false, error: 'failed to load knowledge' });
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('knowledge:GET'), internal);
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'knowledge.read_failed', error: expect.objectContaining({ message: internal.message }) }),
+    ]);
   });
 
   it('PATCH: 本文の保存の失敗は 500 で固定の文言', async () => {
@@ -361,6 +384,9 @@ describe('/api/knowledge/[id] の入力の検査と 500 の文言', () => {
     const text = await res.text();
     expect(text).not.toContain('secret-project');
     expect(JSON.parse(text)).toEqual({ success: false, error: 'failed to update knowledge' });
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'knowledge.update_failed', error: expect.objectContaining({ message: INTERNAL }) }),
+    ]);
   });
 
   it('DELETE: 記録の削除の失敗（検索以外の例外）は 500 で固定の文言', async () => {
@@ -371,5 +397,8 @@ describe('/api/knowledge/[id] の入力の検査と 500 の文言', () => {
     const text = await res.text();
     expect(text).not.toContain('secret-project');
     expect(JSON.parse(text)).toEqual({ success: false, error: 'failed to delete knowledge' });
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'knowledge.delete_failed', error: expect.objectContaining({ message: INTERNAL }) }),
+    ]);
   });
 });

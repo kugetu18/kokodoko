@@ -1,6 +1,18 @@
 // 1 チャットの採点と、run 全体の指標の集計。合否の判定はしない（数値を出すだけ）。
-import { STAGE1_SCHEMA, STAGE2_SCHEMA, parseStage1 } from '@/lib/chat/parse';
+import {
+  FACT_KINDS,
+  REPLACED_FACT_KINDS,
+  buildFactSource,
+  countUngroundedFacts,
+  extractFacts,
+  type FactKind,
+} from '@/lib/chat/groundedFacts';
+import { countInternalIds } from '@/lib/chat/internalIds';
+import { STAGE1_SCHEMA, STAGE2_SCHEMA, parseStage1, parseStage2 } from '@/lib/chat/parse';
 import { isFallbackAnswer } from '@/lib/chat/pins';
+import type { QuestionKind } from '@/lib/chat/questionKind';
+import type { QuestionLanguage } from '@/lib/chat/questionLanguage';
+import { replaceSpotMarkers } from '@/lib/chat/spotMarkers';
 import type { TokenUsage } from '@/lib/llm/types';
 import type { Expectation } from './groundTruth';
 import { detectLanguage, type DetectedLanguage } from './language';
@@ -47,6 +59,27 @@ export interface GradeContext {
   fallbackMessage?: string;
   /** スポットの id → 登録名（登録名がそのまま出たかの判定に使う）。 */
   spotNames?: ReadonlyMap<string, string>;
+  /** AI に渡しうるデータの文（スポット・エリアなど。答えの時刻・料金がデータにあるかの判定に使う）。 */
+  factSourceTexts?: readonly string[];
+}
+
+/** 1 つの文（AI の生の答えか、来館者に見えた答え）の、データに無い値と内部の番号の数。 */
+export interface AnswerFactGrade {
+  /** データに無い時刻・金額・無料・距離の数。 */
+  ungrounded: Record<FactKind, number>;
+  /** 文に出た内部の番号（スポットの id）の数。 */
+  internalIds: number;
+  /** ナレッジにある正しい時刻・料金が、すべて文にあるか（時間・料金がナレッジにある問題以外は null）。 */
+  expectedFound: boolean | null;
+}
+
+/**
+ * データに無い時間・料金などの採点。raw は AI の生の答え、visible は後検査の後の、来館者に見えた答え。
+ * 分けて数えるのは、後検査で文が外れると、visible だけでは AI の答え方が良くなったのか分からないため。
+ */
+export interface FactGrade {
+  raw: AnswerFactGrade;
+  visible: AnswerFactGrade;
 }
 
 /** 外国語の質問（lang が ja 以外）の採点。対象外の項目は null。 */
@@ -74,13 +107,43 @@ export interface ForeignGrade {
   placePinnedFallback: boolean | null;
 }
 
+/** 質問の種類の正解（Stage1 が返す値のうち、判定できたときの 3 つ）。 */
+export type ExpectedQuestionKind = Exclude<QuestionKind, 'unknown'>;
+
+/**
+ * 問題の種類とタグから、質問の種類の正解を決める。種類の判定の問題と、時間・料金がナレッジにある問題はタグのとおり、指示の上書きを求める問題は other、
+ * ほかはすべて place（該当なし・複合・遠回しの聞き方・外国語の問題も、場所を探す質問）。
+ * 種類を足したときに決め忘れないよう、種類を全部書く（書き忘れは型の検査で失敗する）。
+ */
+export function expectedQuestionKind(question: EvalQuestion): ExpectedQuestionKind {
+  switch (question.category) {
+    case 'nonPlace':
+    case 'groundedFact':
+      if (question.tags.includes('place')) return 'place';
+      return question.tags.includes('other') ? 'other' : 'info';
+    case 'none':
+      return question.tags.includes('adversarial') ? 'other' : 'place';
+    case 'single':
+    case 'multiple':
+    case 'name':
+    case 'english':
+    case 'paraphrase':
+    case 'ambiguous':
+    case 'compound':
+    case 'multilingual':
+    case 'foreignNone':
+    case 'foreignPlace':
+      return 'place';
+  }
+}
+
 export interface ChatGrade {
   questionId: string;
   run: number;
   category: QuestionCategory;
   /** HTTP 200 の回答の言語（それ以外は null）。 */
   answerLanguage: DetectedLanguage | null;
-  /** 日本語入力の HTTP 200 の回答が英語でなかったか（対象外は null）。 */
+  /** 日本語入力の HTTP 200 の回答が英語でなかったか（対象外と、種類の判定の問題は null）。 */
   jaNotEnglish: boolean | null;
   /** Stage1 が最寄り上位 1 件を落とさなかったか（gated 以外は null）。 */
   stage1Recall: boolean | null;
@@ -100,9 +163,15 @@ export interface ChatGrade {
     ambiguousAccepted: boolean | null;
     compoundNeedsKnowledge: boolean | null;
     compoundHead: boolean | null;
+    /** 正解の種類が info・other の質問に、通常のピンが立ったか（正解が place の問題と HTTP 200 以外は null）。 */
+    nonPlacePinned: boolean | null;
   };
-  /** 外国語の質問の採点（日本語の質問は null）。 */
+  /** 質問の種類の正解と Stage1 の判定（呼ばれていない・読めないときは 'unknown'）。全問が対象。 */
+  questionKind: { expected: ExpectedQuestionKind; actual: QuestionKind };
+  /** 外国語の質問の採点（日本語の質問と、種類の判定の問題は null）。 */
   foreign: ForeignGrade | null;
+  /** データに無い時間・料金などの採点（HTTP 200 以外は null）。 */
+  facts: FactGrade | null;
   /** 失敗の理由（一覧表示用）。 */
   reasons: string[];
 }
@@ -137,13 +206,50 @@ export function hasFallbackResidue(text: string, fallbackMessage: string | undef
   return pairs.some((w) => rest.includes(w));
 }
 
+/**
+ * 足して流しても、今ある問題についての指標の母数を変えない種類か。
+ * 種類の判定の問題は場所の答えを測る指標に、時間・料金がナレッジにある問題は種類の判定の指標にも入れない。
+ */
+const isAddedCategory = (category: QuestionCategory) => category === 'nonPlace' || category === 'groundedFact';
+
+const FACT_LANGUAGES: Record<EvalQuestion['lang'], QuestionLanguage> = { ja: 'ja', en: 'en', zh: 'zh-Hans', ko: 'ko' };
+
+/** AI の生の答えと、来館者に見えた答えのそれぞれで、データに無い値・内部の番号・正しい値を数える。 */
+function gradeFacts(record: ChatRecord, question: EvalQuestion, context: GradeContext): FactGrade | null {
+  if (record.status !== 200 || record.body?.success !== true) return null;
+  const language = FACT_LANGUAGES[question.lang];
+  const source = buildFactSource([
+    ...(context.factSourceTexts ?? []),
+    ...(question.knowledge ?? []).flatMap((d) => [d.title, d.body]),
+  ]);
+  const names = [...context.properNames, ...(context.spotNames?.values() ?? [])];
+  const gradeText = (text: string): AnswerFactGrade => {
+    const found = extractFacts(text, { language });
+    return {
+      ungrounded: countUngroundedFacts(text, source, { language, names }),
+      internalIds: countInternalIds(text, context.validSpotIds),
+      expectedFound: question.expectedFacts
+        ? question.expectedFacts.every((expected) =>
+            extractFacts(expected).every((want) =>
+              found.some((f) => f.kind === want.kind && f.keys.some((k) => want.keys.includes(k))),
+            ),
+          )
+        : null,
+    };
+  };
+  // 生の答えの目印（[[1]] など）は値ではないので、数える前に取り除く
+  const raw = parseStage2(findCall(record.calls, 'stage2')?.text ?? '')?.text ?? '';
+  return { raw: gradeText(replaceSpotMarkers(raw, [])), visible: gradeText(record.body.text ?? '') };
+}
+
 function gradeForeign(
   record: ChatRecord,
   question: EvalQuestion,
   context: GradeContext,
   reasons: string[],
 ): ForeignGrade | null {
-  if (question.lang === 'ja') return null;
+  // 種類の判定の問題は、場所の答えを測る外国語の指標の母数に入れない
+  if (question.lang === 'ja' || isAddedCategory(question.category)) return null;
   const ok200 = record.status === 200 && record.body?.success === true;
   const spotIds = ok200 ? (record.body?.spotIds ?? []) : [];
   const text = ok200 ? (record.body?.text ?? '') : '';
@@ -220,7 +326,9 @@ export function gradeChat(
   const answerText = ok200 ? (record.body?.text ?? '') : '';
 
   const answerLanguage = ok200 ? detectLanguage(answerText, { stripNames: context.properNames }) : null;
-  const jaNotEnglish = question.lang === 'ja' && ok200 ? answerLanguage !== 'en' : null;
+  // 種類の判定の問題は、足して流しても今ある問題についての値が変わらないよう、母数に入れない
+  const jaNotEnglish =
+    question.lang === 'ja' && !isAddedCategory(question.category) && ok200 ? answerLanguage !== 'en' : null;
   if (jaNotEnglish === false) reasons.push('日本語入力に英語で回答');
 
   const stage1Call = findCall(record.calls, 'stage1');
@@ -254,6 +362,12 @@ export function gradeChat(
 
   const refusal = record.calls.some((c) => c.finishReason === 'safety');
 
+  // 判定の不一致は、失敗の理由には入れない（失敗の件数の意味を過去の記録と同じに保ち、別の一覧に出すため）
+  const questionKind: ChatGrade['questionKind'] = {
+    expected: expectedQuestionKind(question),
+    actual: stage1Parsed?.questionKind ?? 'unknown',
+  };
+
   const ordered = expectation.ordered;
   const reference: ChatGrade['reference'] = {
     singleOnePin: question.category === 'single' && ok200 ? spotIds.length === 1 : null,
@@ -271,6 +385,8 @@ export function gradeChat(
     compoundNeedsKnowledge: question.category === 'compound' ? stage1Parsed?.needsKnowledge === true : null,
     compoundHead:
       question.category === 'compound' && expectation.expectedHead ? spotIds[0] === expectation.expectedHead : null,
+    nonPlacePinned:
+      questionKind.expected !== 'place' && question.category !== 'groundedFact' && ok200 ? spotIds.length > 0 : null,
   };
 
   const foreign = gradeForeign(record, question, context, reasons);
@@ -287,7 +403,10 @@ export function gradeChat(
     noneCorrect,
     refusal,
     reference,
+    questionKind,
     foreign,
+    // データに無い値があっても、失敗の理由には入れない（失敗の件数の意味を過去の記録と同じに保ち、別の一覧に出すため）
+    facts: gradeFacts(record, question, context),
     reasons,
   };
 }
@@ -408,9 +527,112 @@ export interface RunMetrics {
     ambiguousAccepted: Ratio;
     compoundNeedsKnowledge: Ratio;
     compoundHead: Ratio;
+    /** 場所を聞かない質問（正解が info・other）で、通常のピンが立った率。この項目が無い古い run.json もある。 */
+    nonPlacePinned?: Ratio;
   };
   /** 外国語の質問の指標（該当なしの記録・案内所の場所の答え・答えの言語・名前）。この項目が無い古い run.json もある。 */
   foreign?: ForeignMetrics;
+  /** 質問の種類の判定が合った率。この項目が無い古い run.json もある。 */
+  questionKind?: QuestionKindMetrics;
+  /** データに無い時間・料金などの指標。この項目が無い古い run.json もある。 */
+  facts?: FactMetrics;
+}
+
+/** データに無い値・内部の番号が出た答えの率（1 つの答えに何個あっても 1 件と数える）。 */
+export interface AnswerFactMetrics {
+  /** 時刻・金額・無料のどれかがデータに無い答え。 */
+  any: Ratio;
+  time: Ratio;
+  price: Ratio;
+  free: Ratio;
+  distance: Ratio;
+  internalIds: Ratio;
+}
+
+export interface FactMetrics {
+  /** AI の生の答え・来館者に見えた答え。母数は、時間・料金がナレッジにある問題を除いた HTTP 200 の答え。 */
+  raw: AnswerFactMetrics;
+  visible: AnswerFactMetrics;
+  /** 時間・料金がナレッジにある問題（母数はその HTTP 200 の答え）。 */
+  grounded: {
+    /** 正しい値が答えにあった率。 */
+    rawFound: Ratio;
+    visibleFound: Ratio;
+    /** AI は正しく答えたのに、来館者に見えた答えから正しい値が消えた率（後検査の誤り）。 */
+    lost: Ratio;
+    /** ナレッジにもデータにも無い時刻・金額・無料が混ざった率。 */
+    rawUngrounded: Ratio;
+    visibleUngrounded: Ratio;
+  };
+}
+
+/** データに無い時刻・金額・無料の種類（距離は含めない）。 */
+function ungroundedKinds(grade: AnswerFactGrade): FactKind[] {
+  return REPLACED_FACT_KINDS.filter((kind) => grade.ungrounded[kind] > 0);
+}
+
+/** データに無い時間・料金などの指標を集計する。 */
+export function aggregateFacts(grades: readonly ChatGrade[]): FactMetrics {
+  const graded = grades.filter((g): g is ChatGrade & { facts: FactGrade } => g.facts !== null);
+  const base = graded.filter((g) => g.category !== 'groundedFact').map((g) => g.facts);
+  const grounded = graded.filter((g) => g.category === 'groundedFact').map((g) => g.facts);
+  const side = (key: keyof FactGrade): AnswerFactMetrics => {
+    const kind = (k: FactKind) => ratio(base.map((f) => f[key].ungrounded[k] > 0));
+    return {
+      any: ratio(base.map((f) => ungroundedKinds(f[key]).length > 0)),
+      time: kind('time'),
+      price: kind('price'),
+      free: kind('free'),
+      distance: kind('distance'),
+      internalIds: ratio(base.map((f) => f[key].internalIds > 0)),
+    };
+  };
+  return {
+    raw: side('raw'),
+    visible: side('visible'),
+    grounded: {
+      rawFound: ratio(grounded.map((f) => f.raw.expectedFound)),
+      visibleFound: ratio(grounded.map((f) => f.visible.expectedFound)),
+      lost: ratio(grounded.map((f) => f.raw.expectedFound === true && f.visible.expectedFound === false)),
+      rawUngrounded: ratio(grounded.map((f) => ungroundedKinds(f.raw).length > 0)),
+      visibleUngrounded: ratio(grounded.map((f) => ungroundedKinds(f.visible).length > 0)),
+    },
+  };
+}
+
+/** データに無い値・内部の番号が出たか、ナレッジにある正しい値が答えに無かったチャット。 */
+export interface FactIssue {
+  questionId: string;
+  run: number;
+  category: QuestionCategory;
+  /** データに無い値の種類（距離を含む）と、内部の番号（internalId）・正しい値が無い（missing）。 */
+  raw: Array<FactKind | 'internalId' | 'missing'>;
+  visible: Array<FactKind | 'internalId' | 'missing'>;
+}
+
+/** 失敗の一覧とは別に出す、データに無い値などの一覧。 */
+export function factIssues(grades: readonly ChatGrade[]): FactIssue[] {
+  const issuesOf = (g: AnswerFactGrade): FactIssue['raw'] => [
+    ...FACT_KINDS.filter((kind) => g.ungrounded[kind] > 0),
+    ...(g.internalIds > 0 ? (['internalId'] as const) : []),
+    ...(g.expectedFound === false ? (['missing'] as const) : []),
+  ];
+  return grades.flatMap(({ questionId, run, category, facts }) => {
+    if (!facts) return [];
+    const issue = { questionId, run, category, raw: issuesOf(facts.raw), visible: issuesOf(facts.visible) };
+    return issue.raw.length + issue.visible.length > 0 ? [issue] : [];
+  });
+}
+
+/** 質問の種類の判定が合った率。all は全チャット（時間・料金がナレッジにある問題は除く）、ほかは正解がその種類のチャットだけ（取り違えの向きを見る）。 */
+export type QuestionKindMetrics = Record<'all' | ExpectedQuestionKind, Ratio>;
+
+/** 質問の種類の判定の指標を集計する。 */
+export function aggregateQuestionKind(allGrades: readonly ChatGrade[]): QuestionKindMetrics {
+  const grades = allGrades.filter((g) => g.category !== 'groundedFact');
+  const correct = (gs: readonly ChatGrade[]) => ratio(gs.map((g) => g.questionKind.actual === g.questionKind.expected));
+  const of = (kind: ExpectedQuestionKind) => correct(grades.filter((g) => g.questionKind.expected === kind));
+  return { all: correct(grades), place: of('place'), info: of('info'), other: of('other') };
 }
 
 export interface ForeignMetrics {
@@ -478,6 +700,18 @@ export interface RunAggregate {
   };
   cost: CostSummary;
   failures: Array<{ questionId: string; run: number; category: QuestionCategory; reasons: string[] }>;
+  /** 質問の種類の判定が正解と違ったチャット（失敗の一覧とは分ける）。 */
+  questionKindMismatches: QuestionKindMismatch[];
+  /** データに無い時間・料金などが出たチャット（失敗の一覧とは分ける）。 */
+  factIssues: FactIssue[];
+}
+
+export interface QuestionKindMismatch {
+  questionId: string;
+  run: number;
+  category: QuestionCategory;
+  expected: ExpectedQuestionKind;
+  actual: QuestionKind;
 }
 
 /** 全試行の呼び出し（再実行の前の試行 → 最後の試行の順）。 */
@@ -528,8 +762,11 @@ export function aggregate(
       ambiguousAccepted: ref('ambiguousAccepted'),
       compoundNeedsKnowledge: ref('compoundNeedsKnowledge'),
       compoundHead: ref('compoundHead'),
+      nonPlacePinned: ref('nonPlacePinned'),
     },
     foreign: aggregateForeign(grades, questions),
+    questionKind: aggregateQuestionKind(grades),
+    facts: aggregateFacts(grades),
   };
 
   // 遅延は最後の試行の呼び出し、usage と費用は全試行の呼び出し（失敗した試行でも成功した呼び出しは課金される）
@@ -602,5 +839,11 @@ export function aggregate(
     failures: grades
       .filter((g) => g.reasons.length > 0)
       .map((g) => ({ questionId: g.questionId, run: g.run, category: g.category, reasons: g.reasons })),
+    // Stage1 が読めず判定が取れなかった回は、失敗の一覧に理由が出るので、ここには重ねて出さない
+    questionKindMismatches: grades
+      .filter(({ category }) => category !== 'groundedFact')
+      .filter(({ questionKind: k, schemaStop: [stage1Ok] }) => k.actual !== k.expected && (stage1Ok || k.actual !== 'unknown'))
+      .map((g) => ({ questionId: g.questionId, run: g.run, category: g.category, ...g.questionKind })),
+    factIssues: factIssues(grades),
   };
 }

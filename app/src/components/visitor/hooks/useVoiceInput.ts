@@ -110,16 +110,21 @@ export function useVoiceInput({ onResult, lang = 'ja-JP' }: Options): UseVoiceIn
     rec.lang = lang;
     rec.continuous = false;
     rec.interimResults = false;
+    // 打ち切った録音の通知は、次の録音を始めたあとに届く。今の録音の状態を消さないよう、今の録音の通知だけを使う
+    const isCurrent = () => recognitionRef.current === rec;
     rec.onresult = (event) => {
+      if (!isCurrent()) return;
       // 押下中の単発認識を想定: results[0][0].transcript に確定文が入る
       const transcript = event.results[0]?.[0]?.transcript ?? '';
       if (transcript) onResultRef.current(transcript);
     };
     rec.onerror = () => {
       // no-speech / not-allowed 等は UI を元に戻すだけ（ユーザーに押し直してもらう）
+      if (!isCurrent()) return;
       setIsRecording(false);
     };
     rec.onend = () => {
+      if (!isCurrent()) return;
       setIsRecording(false);
       recognitionRef.current = null;
     };

@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureLogs } from '@/lib/auth/testing';
 import { __setRepositoriesForTest } from '@/lib/data';
 import { createMemoryRepositories } from '@/lib/data/memory';
 import type { Area } from '@/lib/types';
@@ -24,11 +25,13 @@ const post = (body: unknown) => postRaw(JSON.stringify(body));
 
 let repos: ReturnType<typeof createMemoryRepositories>;
 
+let logs: ReturnType<typeof captureLogs>;
+
 beforeEach(() => {
   // 試験ごとに空のメモリの保存先を使う。
   repos = createMemoryRepositories();
   __setRepositoriesForTest(repos);
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  logs = captureLogs();
 });
 
 afterEach(() => {
@@ -53,6 +56,9 @@ describe('GET /api/areas', () => {
     const text = await res.text();
     expect(text).not.toContain('secret-project');
     expect(JSON.parse(text)).toEqual({ success: false, error: 'failed to list areas' });
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'areas.list_failed', error: expect.objectContaining({ message: INTERNAL }) }),
+    ]);
   });
 });
 
@@ -110,5 +116,8 @@ describe('POST /api/areas', () => {
     const text = await res.text();
     expect(text).not.toContain('secret-project');
     expect(JSON.parse(text)).toEqual({ success: false, error: 'failed to create area' });
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'areas.create_failed', error: expect.objectContaining({ message: INTERNAL }) }),
+    ]);
   });
 });

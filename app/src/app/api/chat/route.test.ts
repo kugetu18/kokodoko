@@ -119,8 +119,8 @@ const STAGE2_USAGE = {
   totalTokens: 5_020,
 };
 
-const stage1 = (spotIds: string[], needsKnowledge = false) =>
-  jsonResult({ spotIds, needsKnowledge }, STAGE1_USAGE);
+const stage1 = (spotIds: string[], needsKnowledge = false, questionKind = 'place') =>
+  jsonResult({ spotIds, needsKnowledge, questionKind }, STAGE1_USAGE);
 const stage2 = (answer: string, spots: { id: string; name: string }[] = []) =>
   jsonResult({ text: answer, spots }, STAGE2_USAGE);
 
@@ -640,7 +640,11 @@ describe('POST /api/chat: Stage1 → Stage2', () => {
     const res = await post({ message: 'トイレ', areaId: 'a1' });
     expect(res.status).toBe(200);
 
-    expect(logOf('chat.stage1')).toMatchObject({ spotIds: ['s1'], needsKnowledge: true });
+    expect(logOf('chat.stage1')).toMatchObject({
+      spotIds: ['s1'],
+      needsKnowledge: true,
+      questionKind: 'place',
+    });
 
     const [, req2] = llm.calls;
     expect(req2).toEqual({
@@ -664,6 +668,25 @@ describe('POST /api/chat: Stage1 → Stage2', () => {
     });
     expect(llm.calls[1].prompt).toBe(buildStage2UserText([], [], false, '質問'));
   });
+
+  it.each([
+    ['place', stage1(['s1'], false, 'place'), 'place'],
+    ['info', stage1([], true, 'info'), 'info'],
+    ['other', stage1([], false, 'other'), 'other'],
+    ['決まった値以外', stage1(['s1'], false, 'facility'), 'unknown'],
+    ['項目なし', '{"spotIds":["s1"],"needsKnowledge":false}', 'unknown'],
+    ['Stage1 の答えが読めない', 'not json', 'unknown'],
+  ])(
+    '質問の種類（%s）を chat.stage1 と chat.answer_generated の両方に書き、応答には入れない',
+    async (_label, stage1Output, expected) => {
+      setup({ respond: [stage1Output, stage2('回答')] });
+      const res = await post({ message: '質問', areaId: 'a1' });
+      expect(res.status).toBe(200);
+      expect(logOf('chat.stage1').questionKind).toBe(expected);
+      expect(logOf('chat.answer_generated').questionKind).toBe(expected);
+      expect(await res.json()).not.toHaveProperty('questionKind');
+    }
+  );
 
   it('関連度の足切り: しきい値未満は除き、score が undefined のヒットは通す', async () => {
     const { search, llm } = setup({ respond: [stage1([]), stage2('回答')] });
@@ -1019,7 +1042,8 @@ describe('POST /api/chat: 外国語の質問の目印', () => {
 });
 
 // 日本語の質問と、言語を決められない質問（英字 1〜2 語など）では、Stage2 への要求（指示文・入力・出力の形）を
-// 外国語の質問だけの念押しを足す前と 1 バイトも変えない。期待値は、足す前の要求を同じ材料で組み立てたときの SHA-256。
+// 1 バイト単位で固定する（外国語の質問だけの決まりを直したつもりで、日本語の質問の要求まで変えたときに気づくため）。
+// 期待値は、時間・料金・ルールの答え方の決まりを入れた今の要求の SHA-256。指示文そのものを直したときは更新する。
 describe('POST /api/chat: 日本語と言語を決められない質問の Stage2 の要求', () => {
   const GATE_AREA = area('a1', { spotsRevision: 7, fallbackSpotId: 'fb', fallbackMessage: '案内所でお尋ねください。' });
 
@@ -1031,10 +1055,10 @@ describe('POST /api/chat: 日本語と言語を決められない質問の Stage
   }
 
   it.each([
-    ['日本語の質問・現在地あり', 'トイレはどこ？', 'ja', true, 'bc449891072de653e344e8530a8a012a59d71a859c13f781e9d4fb5430dcdbc5'],
-    ['言語を決められない質問・現在地あり', 'ATM', null, true, '0d353623343ddd61b3e0bd0c04deb73754fb64b8df7d53ef67528bf7fba6f7b1'],
-    ['日本語の質問・現在地なし', 'プールはどこ？', 'ja', false, '0ae36b789db9875581dd636b92c8df0facf824d0c7e93f907873c0b6c77a9887'],
-    ['言語を決められない質問・現在地なし', 'Toilet?', null, false, 'afe4d1fcfac0e1e59c4b804ad52543a2f251413e2599d7d32ef702ca144af63f'],
+    ['日本語の質問・現在地あり', 'トイレはどこ？', 'ja', true, '31912c508580bf831bbd952d8a580af4181d345d28768f7eac9f8d1eee3180ed'],
+    ['言語を決められない質問・現在地あり', 'ATM', null, true, '6ad693181b752a8668cb6f9edaae26414f699303d1a43e190f0928fa8f6ecba2'],
+    ['日本語の質問・現在地なし', 'プールはどこ？', 'ja', false, '8d380cbffcd6ba713066c41cbfb9525353e2cfca398efae170838e097da6f868'],
+    ['言語を決められない質問・現在地なし', 'Toilet?', null, false, '97de66b7f2052e170ba7e962e585720936eeb9062da7759541b95783ff8afbd0'],
   ] as const)('%s', async (_label, message, language, withAnchor, expected) => {
     expect(detectQuestionLanguage(message)).toBe(language);
     const { llm } = setup({
@@ -1180,6 +1204,159 @@ describe('POST /api/chat: 答えられないときのスポットを答えの場
   });
 });
 
+// 渡したデータに無い時刻・金額・無料を含む文だけを外し、決まった文に差し替える
+describe('POST /api/chat: データに無い時間・料金の後検査', () => {
+  const MESSAGE = '案内窓口でお尋ねください。';
+  const NOTICE = '時間・料金については、確かな情報がありません。';
+  const GATE_AREA = area('a1', { fallbackSpotId: 'fb', fallbackMessage: MESSAGE });
+
+  /** 質問して、応答の本文とログの項目を返す。knowledge は AI に渡すナレッジの本文。 */
+  async function ask(
+    message: string,
+    respond: FakeLlmOptions['respond'],
+    options: { areaData?: Area; knowledge?: string; spots?: Spot[] } = {}
+  ) {
+    logs = [];
+    const { knowledge } = options;
+    setup({
+      data: { ...defaultData(), areas: [options.areaData ?? GATE_AREA], spots: options.spots ?? A1_SPOTS },
+      respond,
+      ...(knowledge
+        ? {
+            blobs: { [K1.gcsPath]: text(`${K1.title}\n\n${knowledge}\n`) },
+            index: [{ docId: 'k1', areaId: 'a1', sourceKey: K1.gcsPath, score: 0.9 }],
+          }
+        : {}),
+    });
+    const res = await post({ message, areaId: 'a1' });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { text: string; spotIds: string[]; fallbackSpotId?: string };
+    return { json, log: logOf('chat.answer_generated') };
+  }
+
+  it('場所と時間を一緒に聞かれた答え: 時間の文だけを外し、登録の案内文を足す。場所のピンは残り、案内窓口のピンは出さない', async () => {
+    const { json, log } = await ask('トイレの場所と閉園時間を教えて', [
+      stage1(['s1'], true),
+      stage2('①トイレをご利用ください。閉園時間は17時です。', [{ id: 's1', name: 'トイレ' }]),
+    ]);
+    expect(json).toEqual({
+      success: true,
+      text: `①トイレをご利用ください。${NOTICE}${MESSAGE}`,
+      citations: [],
+      spotIds: ['s1'],
+    });
+    expect(log).toMatchObject({
+      textPreview: json.text,
+      checkedSpotIds: ['s1'],
+      fallbackSpotIdUsed: null,
+      factCheck: { time: 1, price: 0, free: 0, questionOnly: 0, replaced: true },
+    });
+    // 外した文は、どのログにも残さない
+    expect(JSON.stringify(logs)).not.toContain('17時');
+  });
+
+  it('ほかのピンが無ければ、AI が挙げていなくても案内窓口のピンを出す', async () => {
+    const { json, log } = await ask('入園料はいくら？', [stage1([], true, 'info'), stage2('入園料は無料です。', [])]);
+    expect(json).toMatchObject({ text: `${NOTICE}${MESSAGE}`, spotIds: [], fallbackSpotId: 'fb' });
+    expect(log).toMatchObject({ checkedSpotIds: [], fallbackSpotIdUsed: 'fb', factCheck: { free: 1, replaced: true } });
+  });
+
+  it('場所のピンと案内窓口のピンの両方を AI が挙げても、差し替えたときは場所のピンだけにする', async () => {
+    const { json } = await ask('トイレと入園料は？', [
+      stage1(['s1'], true),
+      stage2('①トイレです。入園料は500円です。', [{ id: 's1', name: 'トイレ' }, { id: 'fb', name: '案内窓口' }]),
+    ]);
+    expect(json.spotIds).toEqual(['s1']);
+    expect('fallbackSpotId' in json).toBe(false);
+  });
+
+  // 足した登録の案内文で判定すると該当なしの答えに見え、場所として答えた案内所のピンが消えてしまう
+  it('案内所そのものを場所として答えたときは、登録の案内文を足した後も通常のピンのまま', async () => {
+    const { json, log } = await ask('案内所はどこ？何時まで？', [
+      stage1(['fb'], true),
+      stage2('案内所は正門の横にあります。18時まで開いています。', [{ id: 'fb', name: '案内所' }]),
+    ]);
+    expect(json).toMatchObject({ text: `案内所は正門の横にあります。${NOTICE}${MESSAGE}`, spotIds: ['fb'] });
+    expect('fallbackSpotId' in json).toBe(false);
+    expect(log).toMatchObject({ checkedSpotIds: ['fb'], fallbackSpotIdUsed: null });
+  });
+
+  it('案内文も案内窓口も登録が無いエリアでは、既定の文を足し、ピンは出さない', async () => {
+    const { json } = await ask('何時まで？', [stage1([], true, 'info'), stage2('21時までです。', [])], {
+      areaData: area('a1'),
+    });
+    expect(json.text).toBe(`${NOTICE}${DEFAULT_FALLBACK_MESSAGE}`);
+    expect(json.spotIds).toEqual([]);
+    expect('fallbackSpotId' in json).toBe(false);
+  });
+
+  it('外国語の答えには、その言語の決まった文を足し、登録の案内文（日本語）は入れない', async () => {
+    const { json } = await ask('How late is the restroom open?', [
+      stage1(['s1'], true),
+      stage2('① [[1]] (restroom) is here. It is open until 6 PM.', [{ id: 's1', name: 'トイレ' }]),
+    ]);
+    expect(json.text).toBe(
+      "① トイレ (restroom) is here. We don't have confirmed information about hours or fees. Please check with a staff member."
+    );
+    expect(json.spotIds).toEqual(['s1']);
+  });
+
+  it('ナレッジやスポットの説明に書いてある時間・料金は、書き方や言語が違ってもそのまま答える', async () => {
+    const knowledge = '開園は9:00〜17:30、入園料は大人1,200円、3歳以下は無料です。';
+    const ja = await ask('何時まで？', [stage1([], true, 'info'), stage2('午後5時半までです。大人は1200円、3歳以下は無料です。', [])], {
+      knowledge,
+    });
+    expect(ja.json.text).toBe('午後5時半までです。大人は1200円、3歳以下は無料です。');
+    expect('fallbackSpotId' in ja.json).toBe(false);
+    const en = await ask('What time do you close?', [stage1([], true, 'info'), stage2('We close at 5:30 PM.', [])], { knowledge });
+    expect(en.json.text).toBe('We close at 5:30 PM.');
+    const described = await ask(
+      'カフェは何時から？',
+      [stage1(['s2'], true), stage2('カフェは10時からです。', [{ id: 's2', name: 'カフェ' }])],
+      { spots: [spot('s2', 'a1', { name: 'カフェ', description: '営業は10:00から' })] }
+    );
+    expect(described.json.text).toBe('カフェは10時からです。');
+  });
+
+  it('質問にだけある時刻は差し替えず、件数だけをログに書く', async () => {
+    const { json, log } = await ask('17時以降も入れますか', [stage1([], true, 'info'), stage2('17時以降については分かりません。', [])]);
+    expect(json.text).toBe('17時以降については分かりません。');
+    expect(log).toMatchObject({ factCheck: { time: 0, questionOnly: 1, replaced: false } });
+  });
+});
+
+// AI に渡した id が答えの文に出ても、来館者には見せない
+describe('POST /api/chat: 答えの中の内部の番号', () => {
+  const ID = 'spot_mabc123xyz';
+  const DATA = (): MemorySeed => ({
+    ...defaultData(),
+    areas: [area('a1', { fallbackSpotId: ID, fallbackMessage: '窓口へどうぞ' })],
+    spots: [...A1_SPOTS, spot(ID, 'a1', { name: '中央インフォメーション' })],
+  });
+
+  it('外国語の答えでも日本語の答えでも、id を登録名に置き換える（応答とログの文）', async () => {
+    for (const [message, answer, expected] of [
+      ['成人票多少钱一张？', `请在咨询处询问。- ${ID} (Information Center)`, '请在咨询处询问。- 中央インフォメーション (Information Center)'],
+      ['入園料は？', `窓口へどうぞ（${ID}）`, '窓口へどうぞ（中央インフォメーション）'],
+    ]) {
+      logs = [];
+      setup({ data: DATA(), respond: [stage1([], true, 'info'), stage2(answer, [{ id: ID, name: '案内窓口' }])] });
+      const json = (await (await post({ message, areaId: 'a1' })).json()) as { text: string; fallbackSpotId?: string };
+      expect(json).toMatchObject({ text: expected, spotIds: [], fallbackSpotId: ID });
+      expect(logOf('chat.answer_generated')).toMatchObject({ textPreview: expected });
+    }
+  });
+
+  it('案内窓口のスポットが消えていて登録名が分からなければ、id を取り除く', async () => {
+    setup({
+      data: { ...DATA(), spots: A1_SPOTS },
+      respond: [stage1([], true, 'info'), stage2(`窓口へどうぞ（${ID}）。`, [])],
+    });
+    const json = (await (await post({ message: '入園料は？', areaId: 'a1' })).json()) as { text: string };
+    expect(json.text).toBe('窓口へどうぞ。');
+  });
+});
+
 describe('POST /api/chat: chat.answer_generated', () => {
   it('キー名と usage の要約・estimatedCostJpy（stubEnv した単価）を固定する', async () => {
     setup({ respond: [stage1(['s1']), stage2('回答です', [{ id: 's1', name: 'トイレ' }])] });
@@ -1194,11 +1371,13 @@ describe('POST /api/chat: chat.answer_generated', () => {
         'event',
         'areaId',
         'userMessage',
+        'questionKind',
         'aiSpots',
         'checkedSpotIds',
         'fallbackSpotIdUsed',
         'textPreview',
         'citationCount',
+        'factCheck',
         'stage1Usage',
         'stage2Usage',
         'estimatedCostJpy',
@@ -1208,8 +1387,11 @@ describe('POST /api/chat: chat.answer_generated', () => {
       severity: 'INFO',
       areaId: 'a1',
       userMessage: '質問',
+      questionKind: 'place',
       aiSpots: [{ id: 's1', name: 'トイレ' }],
       textPreview: '回答です',
+      // データに無い時間・料金が無くても、項目ごと消えないよう 0 を書く
+      factCheck: { time: 0, price: 0, free: 0, questionOnly: 0, replaced: false },
       stage1Usage: {
         promptTokens: 10_000,
         outputTokens: 100,

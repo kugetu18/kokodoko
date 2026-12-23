@@ -3,7 +3,6 @@
  * 検索エンジンには載ってよいので、検索に載せない指定は付けない。文章は policyContent.ts、運営者が決める値は operatorInfo.ts。
  */
 import type { Metadata } from 'next';
-import Link from 'next/link';
 import { CONTACT_URL } from './operatorInfo';
 import {
   POLICY_INTRO,
@@ -16,6 +15,10 @@ import {
 export const metadata: Metadata = {
   title: `${POLICY_TITLE} | KoKoどこ？`,
 };
+
+// スクリプトに応答ごとに違う nonce を付ける CSP を使うため、要求のたびに描画する。
+// ビルド時に作り置きした HTML には、応答ごとの nonce を埋め込めない
+export const dynamic = 'force-dynamic';
 
 // トップ（/）へのリンクの見た目。ページ下部の問い合わせ先リンクと同じ色・下線の付け方にそろえる（白地での青は 4.5:1 以上）。
 // 指で押しやすいよう上下に余白を足す
@@ -38,12 +41,13 @@ export default function PrivacyPage() {
       </header>
       <main className="mx-auto max-w-2xl p-8 space-y-6">
         {/* Google ログインの同意画面などから直接来た人も、ここからトップへ移れる（同じタブで開く）。
-            トップはログインなしで開ける公開ページなので、先読みされても要求が弾かれることはなく、Link でよい
-            （トップページのフッターが素の a なのは、ログインが要る /admin へ先読みの要求を送らないため） */}
+            CSP はページごとに違い、画面内だけの切り替え（next/link）では前のページの CSP が残るので、
+            素の a でページ全体を読み込み直す */}
         <p>
-          <Link href="/" className={TOP_LINK_CLASS}>
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- 移動先の CSP を効かせるため、ページ全体を読み込み直す */}
+          <a href="/" className={TOP_LINK_CLASS}>
             ← トップへ
-          </Link>
+          </a>
         </p>
         <h1 className="text-xl font-bold text-brand-green">{POLICY_TITLE}</h1>
         <p className="text-sm text-gray-700">
@@ -58,6 +62,19 @@ export default function PrivacyPage() {
             {section.paragraphs.map((text) => (
               <p key={text} className="leading-relaxed">
                 {text}
+              </p>
+            ))}
+            {/* 外部ページへのリンク。持たない節では何も出さない。見た目と開き方は下の問い合わせのリンクにそろえる */}
+            {section.links?.map((link) => (
+              <p key={link.href}>
+                <a
+                  href={link.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-block text-blue-600 hover:underline"
+                >
+                  {link.label}（新しいタブで開きます）
+                </a>
               </p>
             ))}
             {section.showContactLink ? (
@@ -75,9 +92,10 @@ export default function PrivacyPage() {
           </section>
         ))}
         <p>
-          <Link href="/" className={TOP_LINK_CLASS}>
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- 移動先の CSP を効かせるため、ページ全体を読み込み直す */}
+          <a href="/" className={TOP_LINK_CLASS}>
             トップへ戻る
-          </Link>
+          </a>
         </p>
       </main>
     </div>

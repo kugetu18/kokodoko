@@ -10,8 +10,9 @@ describe('toStrictJsonSchema', () => {
       properties: {
         spotIds: { type: 'array', items: { type: 'string' } },
         needsKnowledge: { type: 'boolean' },
+        questionKind: { type: 'string' },
       },
-      required: ['spotIds', 'needsKnowledge'],
+      required: ['spotIds', 'needsKnowledge', 'questionKind'],
       additionalProperties: false,
     });
   });

@@ -2,6 +2,7 @@
 // 問題と正解は、実行器が AsyncLocalStorage の文脈（RunnerMeta）に載せたものを読む。
 import { createFakeLlmProvider, jsonResult } from '@/lib/llm/fake';
 import type { GenerateRequest, GenerateResult, LlmProvider } from '@/lib/llm/types';
+import { expectedQuestionKind } from './grade';
 import type { Expectation } from './groundTruth';
 import type { EvalQuestion } from './questions';
 import { currentCallContext, stageOf } from './recordingProvider';
@@ -73,11 +74,23 @@ function respond(request: GenerateRequest): GenerateResult {
         : expectation.kind === 'accept'
           ? expectation.acceptable.slice(0, 5)
           : [];
-    const value = { spotIds, needsKnowledge: question.category === 'compound' };
+    const value = {
+      spotIds,
+      needsKnowledge: question.category === 'compound' || question.expectedFacts !== undefined,
+      questionKind: expectedQuestionKind(question),
+    };
     return jsonResult(value, syntheticUsage(request, JSON.stringify(value)));
   }
 
   const candidates = readCandidates(request.prompt);
+  // 時間・料金がナレッジにある問題は、書いてある値を答える（場所も聞かれていれば、最寄りの 1 件も案内する）
+  if (question.expectedFacts) {
+    const place = expectation.kind === 'none' ? [] : candidates.slice(0, 1).map((c) => ({ id: c.id, name: c.name }));
+    const facts = `${question.expectedFacts.join('、')}。`;
+    const text = place.length > 0 ? `${answerText(question.lang, place.map((c) => c.name))} ${facts}` : facts;
+    const value = { text, spots: place };
+    return jsonResult(value, syntheticUsage(request, JSON.stringify(value)));
+  }
   if (expectation.kind === 'none' || candidates.length === 0) {
     const value = {
       text:

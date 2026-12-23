@@ -3,6 +3,28 @@ import { fileURLToPath } from "url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
+// 全パスの応答に付けるセキュリティヘッダー。どの要求でも同じ値になるものだけをここに置く
+const securityHeaders = [
+  // 次からは HTTPS だけで接続させる。ブラウザーが覚えた期間は後から取り消しにくいので、1 日で始め、
+  // 問題が無いことを確かめてから 1 年にした。includeSubDomains と preload は付けない（配下のサブドメインに
+  // 広げる得が小さい。preload はサブドメイン単独では申請できず、親のドメインの単位で includeSubDomains を付けて
+  // 申請する必要があり、取り消しにも時間がかかるため）
+  { key: "Strict-Transport-Security", value: "max-age=31536000" },
+  // 応答の種類を、ブラウザーが中身から推測しないようにする
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  // ほかのサイトの iframe に埋め込ませない（重ねた画面で操作を誤らせる攻撃を防ぐ）
+  { key: "X-Frame-Options", value: "DENY" },
+  // ほかのサイトへ移るときは、パスを渡さず origin だけを渡す
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  // 使わない機能は塞ぐ。マイクは来館者画面の音声入力が、クリップボードへの書き込みは管理画面の QR の表示が使うので、
+  // 自分のサイトにだけ許す
+  {
+    key: "Permissions-Policy",
+    value:
+      "camera=(), geolocation=(), payment=(), usb=(), microphone=(self), clipboard-write=(self)",
+  },
+];
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
@@ -22,6 +44,11 @@ const nextConfig = {
   // アプリは next/image を使わない。画像変換の入口（/_next/image）は、/_next/ 配下が公開のパスのため
   // 認証なしで呼べてしまうので、最適化を無効にして入口ごと塞ぐ（404 になる）。
   images: { unoptimized: true },
+  // 使っているフレームワークを知らせるだけの X-Powered-By を出さない
+  poweredByHeader: false,
+  async headers() {
+    return [{ source: "/:path*", headers: securityHeaders }];
+  },
 };
 
 export default nextConfig;

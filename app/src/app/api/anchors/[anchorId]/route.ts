@@ -4,7 +4,9 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { isValidEntityId } from '@/lib/adminInput';
+import { formatError } from '@/lib/chat/errors';
 import { getRepositories } from '@/lib/data';
+import { logger } from '@/lib/logger';
 
 type Params = { params: Promise<{ anchorId: string }> };
 
@@ -20,7 +22,7 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
     await anchorPoints.delete(anchorId);
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error('[anchors:[id]:DELETE] error:', error);
+    await logger.error({ event: 'anchors.delete_failed', error: formatError(error) });
     return NextResponse.json({ success: false, error: 'failed to delete anchor' }, { status: 500 });
   }
 }

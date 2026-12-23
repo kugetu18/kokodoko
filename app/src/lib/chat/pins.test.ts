@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterValidSpotIds, isFallbackAnswer, splitFallbackFromSpotIds } from './pins';
+import { filterValidSpotIds, isFallbackAnswer, pinsAfterReplacement, splitFallbackFromSpotIds } from './pins';
 import { DEFAULT_FALLBACK_MESSAGE } from './prompts';
 
 const m = (...ids: string[]) => ids.map((id) => ({ id, name: id }));
@@ -142,5 +142,19 @@ describe('splitFallbackFromSpotIds', () => {
     expect(
       splitFallbackFromSpotIds(['info'], 'info', { ...base, answerText: '案内棟にあります。' })
     ).toEqual({ spotIds: ['info'] });
+  });
+});
+
+describe('pinsAfterReplacement', () => {
+  it('ほかのピンが無いときだけ案内窓口のピンを出す', () => {
+    expect(pinsAfterReplacement([], 'fb')).toEqual({ spotIds: [], fallbackSpotId: 'fb' });
+    expect(pinsAfterReplacement(['a'], 'fb')).toEqual({ spotIds: ['a'] });
+    // 案内窓口のスポットを場所として答えたときは、通常のピンのまま
+    expect(pinsAfterReplacement(['fb'], 'fb')).toEqual({ spotIds: ['fb'] });
+  });
+
+  it('案内窓口の登録が無いエリアでは、ピンを足さない', () => {
+    expect(pinsAfterReplacement([], undefined)).toEqual({ spotIds: [] });
+    expect(pinsAfterReplacement([], '')).toEqual({ spotIds: [] });
   });
 });

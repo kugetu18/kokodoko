@@ -10,8 +10,9 @@
  * - 「再読み込み」ボタンで /api/knowledge GET を呼び直し、syncStatus を再取得（pending は索引への反映を確認して昇格）
  */
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { KnowledgeDoc } from '@/lib/types';
+import { formatCreatedAt } from './knowledgeDisplay';
 
 function formatStatus(s: KnowledgeDoc['syncStatus']): string {
   if (s === 'pending') return '反映待ち';
@@ -32,12 +33,6 @@ function statusClass(s: KnowledgeDoc['syncStatus']): string {
   if (s === 'failed') return 'text-red-700';
   if (s === 'pending') return 'text-amber-700';
   return 'text-green-700';
-}
-
-function formatDate(ts: number): string {
-  const d = new Date(ts);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 interface Props {
@@ -75,12 +70,15 @@ export default function KnowledgeList({ initialDocs, areaId }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 編集フォームの見出しと入力欄を結び付ける id の接頭辞。
+  const idPrefix = useId();
 
   function getRow(id: string): RowState {
     return rows[id] ?? EMPTY_ROW_STATE;
   }
   function patchRow(id: string, patch: Partial<RowState>) {
-    setRows((prev) => ({ ...prev, [id]: { ...getRow(id), ...patch } }));
+    // 続けて呼んだり通信のあとに呼んだりするので、描画時点の値ではなく直前の状態に重ねる。
+    setRows((prev) => ({ ...prev, [id]: { ...(prev[id] ?? EMPTY_ROW_STATE), ...patch } }));
   }
 
   async function refresh() {
@@ -219,6 +217,9 @@ export default function KnowledgeList({ initialDocs, areaId }: Props) {
         <ul className="border border-gray-200 rounded-md divide-y">
           {docs.map((d) => {
             const row = getRow(d.id);
+            // 編集フォームは複数の行で同時に開けるので、id に行の ID を含めて重ならないようにする。
+            const titleId = `${idPrefix}-${d.id}-title`;
+            const contentId = `${idPrefix}-${d.id}-content`;
             return (
               <li key={d.id} className="px-4 py-3">
                 <div className="flex justify-between items-baseline gap-2">
@@ -248,7 +249,7 @@ export default function KnowledgeList({ initialDocs, areaId }: Props) {
                   </div>
                 </div>
                 <div className="text-xs text-gray-500 mt-1">
-                  <span title={d.gcsPath}>{formatDate(d.createdAt)}</span>
+                  <span title={d.gcsPath}>{formatCreatedAt(d.createdAt)}</span>
                 </div>
                 {d.syncStatus === 'pending' && (
                   <div className="text-xs text-amber-700 mt-1">
@@ -294,8 +295,13 @@ export default function KnowledgeList({ initialDocs, areaId }: Props) {
                         className="space-y-2"
                       >
                         <div>
-                          <label className="block text-xs text-gray-600 mb-0.5">タイトル *</label>
+                          {/* 必須の印は見た目だけに残し、読み上げには aria-required で伝える */}
+                          <label htmlFor={titleId} className="block text-xs text-gray-600 mb-0.5">
+                            タイトル <span aria-hidden="true">*</span>
+                          </label>
                           <input
+                            id={titleId}
+                            aria-required="true"
                             className="w-full border border-gray-300 rounded-md px-2 py-1 text-sm"
                             value={row.editTitle}
                             onChange={(e) => patchRow(d.id, { editTitle: e.target.value })}
@@ -303,8 +309,12 @@ export default function KnowledgeList({ initialDocs, areaId }: Props) {
                           />
                         </div>
                         <div>
-                          <label className="block text-xs text-gray-600 mb-0.5">本文 *</label>
+                          <label htmlFor={contentId} className="block text-xs text-gray-600 mb-0.5">
+                            本文 <span aria-hidden="true">*</span>
+                          </label>
                           <textarea
+                            id={contentId}
+                            aria-required="true"
                             className="w-full border border-gray-300 rounded-md px-2 py-1 text-sm h-48 font-mono"
                             value={row.editContent}
                             onChange={(e) => patchRow(d.id, { editContent: e.target.value })}

@@ -10,6 +10,7 @@ locals {
     "iam.googleapis.com",                  # サービスアカウントと Workload Identity プール
     "iamcredentials.googleapis.com",       # GitHub Actions がサービスアカウントの短期トークンを得るため
     "logging.googleapis.com",              # 運用画面のログ照会
+    "monitoring.googleapis.com",           # 稼働時間チェックとアラート
     "run.googleapis.com",                  # アプリの実行環境
     "secretmanager.googleapis.com",        # 管理画面ログイン用のシークレットの置き場所
     "storage.googleapis.com",              # ファイルの保存先

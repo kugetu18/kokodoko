@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { ForeignMetrics, LatencyStats, Ratio, RunAggregate, UsageAverages } from './grade';
+import type { AnswerFactMetrics, FactIssue, FactMetrics, ForeignMetrics, LatencyStats, QuestionKindMetrics, Ratio, RunAggregate, UsageAverages } from './grade';
 import type { CostMode, ModelPrice, PriceSource } from './prices';
 import { CATEGORIES, CATEGORY_LABELS_JA, selectionHash } from './questions';
 import type { RunResult } from './runner';
@@ -13,6 +13,10 @@ import type { RunResult } from './runner';
  *       （表にあるモデルは常に表の単価）。config.endpoint（接続先のホスト）を追加。費用と usage は再実行の前の試行も合算。
  *  - 3: metrics.foreign（外国語の質問の該当なしの記録・案内所の場所の答え・答えの言語・登録名）を追加。
  *       問題セットのハッシュと問数は、抜き出しの対象の問題（名前を挙げたときだけ選ぶ種類は、挙げたときだけ）で数える。
+ * metrics.questionKind（質問の種類の判定が合った率）・metrics.reference.nonPlacePinned（場所を聞かない質問で通常の
+ * ピンが立った率）・questionKindMismatches（判定が違ったチャット）・metrics.facts（データに無い時間・料金など）・
+ * factIssues（それが出たチャット）は省略できる項目として足したので、版は上げていない
+ * （上げると、過去の記録との比較で版の違いの警告が出る）。
  */
 export const RUN_JSON_SCHEMA_VERSION = 3;
 
@@ -34,6 +38,57 @@ export const FOREIGN_METRIC_ROWS: ReadonlyArray<readonly [label: string, key: Ex
 export function fmtForeign(metrics: RunJson['metrics'], key: Exclude<keyof ForeignMetrics, 'chats'>): string {
   const value = metrics.foreign?.[key];
   return value ? fmtRatio(value) : '—（この版の run.json に無い）';
+}
+
+/** 質問の種類の判定の指標の行。summary.md・compare.md で共通。 */
+export const QUESTION_KIND_METRIC_ROWS: ReadonlyArray<readonly [label: string, key: keyof QuestionKindMetrics]> = [
+  ['質問の種類の判定が合った率', 'all'],
+  ['　同（正解が place のチャットだけ）', 'place'],
+  ['　同（正解が info のチャットだけ）', 'info'],
+  ['　同（正解が other のチャットだけ）', 'other'],
+];
+
+/** 質問の種類の判定の指標の値（古い run.json で項目が無ければ「—」）。 */
+export function fmtQuestionKind(metrics: RunJson['metrics'], key: keyof QuestionKindMetrics): string {
+  const value = metrics.questionKind?.[key];
+  return value ? fmtRatio(value) : '—（この版の run.json に無い）';
+}
+
+/** 場所を聞かない質問で通常のピンが立った率の行の見出し（summary.md・compare.md で共通）。 */
+export const NON_PLACE_PINNED_LABEL = '場所を聞かない質問で、通常のピンが立った率';
+
+/** 場所を聞かない質問で通常のピンが立った率の値（古い run.json で項目が無ければ「—」）。 */
+export function fmtNonPlacePinned(metrics: RunJson['metrics']): string {
+  const value = metrics.reference.nonPlacePinned;
+  return value ? fmtRatio(value) : '—（この版の run.json に無い）';
+}
+
+const ANSWER_FACT_LABELS: ReadonlyArray<readonly [label: string, key: keyof AnswerFactMetrics]> = [
+  ['データに無い時刻・金額・無料を答えた率', 'any'],
+  ['　同（時刻）', 'time'],
+  ['　同（金額）', 'price'],
+  ['　同（無料）', 'free'],
+  ['データに無い距離の数字を答えた率', 'distance'],
+  ['内部の番号が答えに出た率', 'internalIds'],
+];
+const GROUNDED_FACT_LABELS: ReadonlyArray<readonly [label: string, key: keyof FactMetrics['grounded']]> = [
+  ['時間・料金がナレッジにある質問で、正しい値を答えた率（AI の生の答え）', 'rawFound'],
+  ['　同（来館者に見えた答え）', 'visibleFound'],
+  ['　同（AI は正しく答えたのに、後検査で消えた率）', 'lost'],
+  ['　同（データに無い時刻・金額・無料が混ざった率。AI の生の答え）', 'rawUngrounded'],
+  ['　同（データに無い時刻・金額・無料が混ざった率。来館者に見えた答え）', 'visibleUngrounded'],
+];
+
+/** データに無い時間・料金などの指標の行（見出しと、run.json からの値の取り出し）。summary.md・compare.md で共通。 */
+export const FACT_METRIC_ROWS: ReadonlyArray<readonly [label: string, get: (m: FactMetrics) => Ratio]> = [
+  ...ANSWER_FACT_LABELS.map(([label, key]) => [`${label}（AI の生の答え）`, (m: FactMetrics) => m.raw[key]] as const),
+  ...ANSWER_FACT_LABELS.map(([label, key]) => [`${label}（来館者に見えた答え）`, (m: FactMetrics) => m.visible[key]] as const),
+  ...GROUNDED_FACT_LABELS.map(([label, key]) => [label, (m: FactMetrics) => m.grounded[key]] as const),
+];
+
+/** データに無い時間・料金などの指標の値（古い run.json で項目が無ければ「—」）。 */
+export function fmtFact(metrics: RunJson['metrics'], get: (m: FactMetrics) => Ratio): string {
+  return metrics.facts ? fmtRatio(get(metrics.facts)) : '—（この版の run.json に無い）';
 }
 
 /** 費用の見出し（summary.md・compare.md で共通）。 */
@@ -89,6 +144,10 @@ export interface RunJson {
   usage: RunAggregate['usage'];
   cost: RunAggregate['cost'];
   failures: RunAggregate['failures'];
+  /** この項目が無い古い run.json もある。 */
+  questionKindMismatches?: RunAggregate['questionKindMismatches'];
+  /** この項目が無い古い run.json もある。 */
+  factIssues?: RunAggregate['factIssues'];
   aborted: string | null;
 }
 
@@ -139,6 +198,8 @@ export function buildRunJson(result: RunResult, options: { gitCommit?: string | 
     usage: aggregate.usage,
     cost: aggregate.cost,
     failures: aggregate.failures,
+    questionKindMismatches: aggregate.questionKindMismatches,
+    factIssues: aggregate.factIssues,
     aborted: result.aborted,
   };
 }
@@ -186,6 +247,49 @@ function usageLine(name: string, u: UsageAverages): string {
   return `| ${name} | ${u.n} | ${fmtTokens(u.inputTokens)} | ${fmtTokens(u.cachedInputTokens)} | ${fmtTokens(u.cacheWriteInputTokens)} | ${fmtTokens(u.outputTokens)} | ${fmtTokens(u.reasoningTokens)} |`;
 }
 
+/** 質問の種類の判定が違ったチャットの一覧（項目の無い古い run.json では出さない）。 */
+function questionKindMismatchLines(mismatches: RunJson['questionKindMismatches']): string[] {
+  if (!mismatches) return [];
+  const lines = [
+    `## 質問の種類の判定が不一致だった問題（${mismatches.length} 件）`,
+    '',
+    'Stage1 が読めず判定が取れなかった回は、ここではなく失敗した問題に出る。',
+    '',
+  ];
+  if (mismatches.length === 0) lines.push('なし');
+  for (const x of mismatches.slice(0, 200)) {
+    lines.push(`- ${x.questionId}（run ${x.run}、${CATEGORY_LABELS_JA[x.category]}）: 正解 ${x.expected}、判定 ${x.actual}`);
+  }
+  if (mismatches.length > 200) lines.push(`- ほか ${mismatches.length - 200} 件（calls.jsonl を参照）`);
+  lines.push('');
+  return lines;
+}
+
+const FACT_ISSUE_LABELS: Record<FactIssue['raw'][number], string> = {
+  time: '時刻',
+  price: '金額',
+  free: '無料',
+  distance: '距離',
+  internalId: '内部の番号',
+  missing: '正しい値が無い',
+};
+
+/** データに無い値などが出たチャットの一覧（項目の無い古い run.json では出さない）。 */
+function factIssueLines(issues: RunJson['factIssues']): string[] {
+  if (!issues) return [];
+  const names = (kinds: FactIssue['raw']) => (kinds.length > 0 ? kinds.map((k) => FACT_ISSUE_LABELS[k]).join('・') : 'なし');
+  const lines = [`## データに無い時間・料金などが出た問題（${issues.length} 件）`, ''];
+  if (issues.length === 0) lines.push('なし');
+  for (const x of issues.slice(0, 200)) {
+    lines.push(
+      `- ${x.questionId}（run ${x.run}、${CATEGORY_LABELS_JA[x.category]}）: AI の生の答え ${names(x.raw)}、来館者に見えた答え ${names(x.visible)}`,
+    );
+  }
+  if (issues.length > 200) lines.push(`- ほか ${issues.length - 200} 件（calls.jsonl を参照）`);
+  lines.push('');
+  return lines;
+}
+
 export function buildSummaryMarkdown(run: RunJson): string {
   const c = run.config;
   const m = run.metrics;
@@ -215,6 +319,7 @@ export function buildSummaryMarkdown(run: RunJson): string {
     `| Stage2 のピン先頭一致率 | ${fmtRatio(m.pinHead)} |`,
     `| スキーマ適合かつ finish=stop の率（呼び出し単位） | ${fmtRatio(m.schemaStop)} |`,
     `| 該当なしの正答率 | ${fmtRatio(m.noneCorrect)} |`,
+    ...QUESTION_KIND_METRIC_ROWS.map(([label, key]) => `| ${label} | ${fmtQuestionKind(m, key)} |`),
     `| refusal（チャット数。sensitive / その他） | ${m.refusals.chats}（${m.refusals.sensitiveChats} / ${m.refusals.otherChats}）。呼び出し ${m.refusals.calls} |`,
     `| HTTP 200 以外 | ${m.httpErrors} |`,
     `| 日本語入力の回答の言語 | ${Object.entries(m.jaAnswerLanguages).map(([k, v]) => `${k} ${v}`).join('、')} |`,
@@ -223,7 +328,8 @@ export function buildSummaryMarkdown(run: RunJson): string {
     '',
     '| 種類 | チャット | Stage1 上位 1 件 | ピン先頭一致 |',
     '|---|---|---|---|',
-    ...CATEGORIES.map((cat) => {
+    // 古い run.json には、後から足した種類の項目が無いので、ある種類だけを出す
+    ...CATEGORIES.filter((cat) => m.byCategory[cat]).map((cat) => {
       const b = m.byCategory[cat];
       return `| ${CATEGORY_LABELS_JA[cat]} | ${b.chats} | ${fmtRatio(b.stage1Recall)} | ${fmtRatio(b.pinHead)} |`;
     }),
@@ -238,6 +344,15 @@ export function buildSummaryMarkdown(run: RunJson): string {
     `| 曖昧でピンがすべて許容集合 | ${fmtRatio(m.reference.ambiguousAccepted)} |`,
     `| 複合で needsKnowledge=true | ${fmtRatio(m.reference.compoundNeedsKnowledge)} |`,
     `| 複合でピンの先頭一致 | ${fmtRatio(m.reference.compoundHead)} |`,
+    `| ${NON_PLACE_PINNED_LABEL} | ${fmtNonPlacePinned(m)} |`,
+    '',
+    '## データに無い時間・料金',
+    '',
+    '| 項目 | 値 |',
+    '|---|---|',
+    ...FACT_METRIC_ROWS.map(([label, get]) => `| ${label} | ${fmtFact(m, get)} |`),
+    '',
+    '- 値の文字を照らすだけなので、数字を使わない作り話と、別の事柄の同じ値は数えられない。',
     '',
     `## 外国語の質問（${m.foreign?.chats ?? 0} チャット）`,
     '',
@@ -285,6 +400,8 @@ export function buildSummaryMarkdown(run: RunJson): string {
   }
   if (run.failures.length > 200) lines.push(`- ほか ${run.failures.length - 200} 件（calls.jsonl を参照）`);
   lines.push('');
+  lines.push(...questionKindMismatchLines(run.questionKindMismatches));
+  lines.push(...factIssueLines(run.factIssues));
   return lines.join('\n');
 }
 

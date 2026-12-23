@@ -94,6 +94,23 @@ describe('parseEntry', () => {
     expect(parseEntry({ jsonPayload: { checkedSpotIds: 'a' } })).not.toHaveProperty('checkedSpotIds');
   });
 
+  it.each(['place', 'info', 'other', 'unknown'])('questionKind を読む: %s', (questionKind) => {
+    expect(parseEntry({ jsonPayload: { questionKind } })).toHaveProperty('questionKind', questionKind);
+  });
+
+  it('questionKind の項目が無い記録には、項目を付けない', () => {
+    expect(parseEntry({ jsonPayload: {} })).not.toHaveProperty('questionKind');
+    expect(parseEntry({ jsonPayload: STORED_NO_HIT_WITH_FALLBACK })).not.toHaveProperty('questionKind');
+    expect(parseEntry({ insertId: 'x' })).not.toHaveProperty('questionKind');
+  });
+
+  it.each(['map', 'Info', ' place ', '', 1, null, {}, ['info']])(
+    'questionKind の知らない値・型違いは unknown: %j',
+    (questionKind) => {
+      expect(parseEntry({ jsonPayload: { questionKind } })).toHaveProperty('questionKind', 'unknown');
+    },
+  );
+
   it('型が合わないフィールドは落とし、timestamp・insertId・severity・event の欠落は既定値にする', () => {
     const entry = parseEntry({
       jsonPayload: { event: 1, areaId: 2, userMessage: {}, estimatedCostJpy: '0.1' },

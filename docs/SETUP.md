@@ -21,7 +21,7 @@
 
 ## 事前準備（GCP リソース）
 
-GCP リソースは `infra` フォルダの Terraform が作る。API の有効化（`aiplatform`、`artifactregistry`、`cloudresourcemanager`、`cloudscheduler`、`firestore`、`iam`、`iamcredentials`、`logging`、`run`、`secretmanager`、`storage`、`sts`）、Cloud Run、Artifact Registry、Firestore（フィールドの索引除外を含む）、Secret Manager、Cloud Scheduler、バケット `<PROJECT_ID>-assets`（`asia-northeast1`）、実行用サービスアカウント `kokodoko-run` とその権限、GitHub からのデプロイ用の認証連携が対象。Firestore と Cloud Run には削除保護が掛かっている。
+GCP リソースは `infra` フォルダの Terraform が作る。API の有効化（`aiplatform`、`artifactregistry`、`cloudresourcemanager`、`cloudscheduler`、`firestore`、`iam`、`iamcredentials`、`logging`、`monitoring`、`run`、`secretmanager`、`storage`、`sts`）、Cloud Run、Artifact Registry、Firestore（フィールドの索引除外を含む）、Secret Manager、Cloud Scheduler、バケット `<PROJECT_ID>-assets`（`asia-northeast1`）、実行用サービスアカウント `kokodoko-run` とその権限、GitHub からのデプロイ用の認証連携が対象。監視アラートは任意で、インフラ側の Terraform の変数 `alert_email` を設定すると、メール通知先とチャットの上限超えのアラートが作られ、`custom_domain` も設定しているときだけ、稼働時間チェックとサイト停止のアラートが加わる。Firestore と Cloud Run には削除保護が掛かっている。
 
 権限は `infra` フォルダの Terraform が付与する（実行用アカウント `kokodoko-run` に `roles/aiplatform.user`、`roles/datastore.user`、`roles/logging.viewer`、バケット単位の `roles/storage.objectUser`）。
 
@@ -195,7 +195,7 @@ npm run eval:knowledge -- --help
 
 - `/auth/*` の 5 つは、セッションなしで届く認証用のルート。パスは完全一致で比べるので、`/auth/login/x` のような別のパスは保護される。末尾にスラッシュを付けた `/auth/denied/` のような要求は、Next が middleware より前に、スラッシュを外したパスへ 308 で転送するので、転送先の公開パスとして扱われる（`/privacy/` と `/g/<ID>/` も同じ。保護されたパスの `/admin/` は 308 のあと、未ログインなら 307 でログインへ向かう）。5 つの認証変数がすべて未設定のとき、これらのルートは開発では 404、本番では 503 を返す。一部だけの設定や不正な値は、どの環境でも 503。ログイン済みで GET / HEAD 以外のメソッドの要求を保護されたパスに送るときは、`Origin` ヘッダーが `APP_ORIGIN` と等しい必要があり、違う場合は 403 になる。`POST /auth/logout` も同じ `Origin` の条件を満たす必要がある。
 - `/g/*` の画面は、検索エンジンに載せない指定（`<meta name="robots" content="noindex">`）を返す。`robots.txt` で `/g/` の巡回を止めると、この指定が読まれなくなるので止めない（`robots.txt` は置いていない）。`/`（紹介ページ）と `/privacy` は検索エンジンに載ってよいので、この指定は付けない。
-- `/privacy` の本文は `app/src/app/privacy/policyContent.ts`、運営者の表記・問い合わせ先・削除の方針は `app/src/app/privacy/operatorInfo.ts` にある。本文は、質問のログへの記録、Vertex AI への送信、来館者の Cookie（`kokodoko_visitor`。質問の回数を数えるためだけの 1 つ）、Cookie の番号ごとの回数制限と Firestore への回数の記録・自動削除、サービス全体の 1 日の上限とチャットの休止、アクセスログに残る IP アドレス、ログの保持期間（30 日）、管理者ログインの Cookie を述べているので、これらの実装を変えたら本文も合わせて直す。回数の数字（1 分 5 回・1 日 30 回・全体 200 問）も本文に書いてあるので、既定値を変えたら本文も直す。
+- `/privacy` の本文は `app/src/app/privacy/policyContent.ts`、運営者の表記・問い合わせ先・削除の方針は `app/src/app/privacy/operatorInfo.ts` にある。本文は、質問のログへの記録、Vertex AI への送信、来館者の Cookie（`kokodoko_visitor`。質問の回数を数えるためだけの 1 つ）、Cookie の番号ごとの回数制限と Firestore への回数の記録・自動削除、サービス全体の 1 日の上限とチャットの休止、アクセスログに残る IP アドレス、ログの保持期間（30 日）、管理者ログインの Cookie、紹介ページのアクセス解析（Google アナリティクス）を述べているので、これらの実装を変えたら本文も合わせて直す。回数の数字（1 分 5 回・1 日 30 回・全体 200 問）も本文に書いてあるので、既定値を変えたら本文も直す。
 - 上記以外はすべて Google ログインが要る。管理画面（`/admin` ほか。全 QR の一覧 `/admin/anchors` を含む）、ナレッジ・スポットなどの更新系 API が含まれる。全 QR の一覧は許可リストに載せないので、ログインが要る。
 - 設定は 5 つの環境変数で行う。`ADMIN_OAUTH_CLIENT_ID` / `ADMIN_OAUTH_CLIENT_SECRET`（Google の OAuth クライアント）、`ADMIN_SESSION_SECRET`（セッションの署名鍵。32 文字以上のランダムな文字列で、`openssl rand -base64 48` で作る。自分で考えた文字列は使わない）、`ADMIN_ALLOWED_EMAILS`（入れるメールアドレスのカンマ区切りの許可リスト）、`APP_ORIGIN`（このアプリのオリジン。`https://<host>` の形で、パスと末尾のスラッシュは付けない。http が使えるのは localhost だけ）。`APP_ORIGIN` は、ログインの転送先と Cookie の決め方のほかに、紹介ページ `/` の正規の URL（canonical）と SNS で共有されたときの指定（`og:url`・`og:image` など）を作るのにも使う。紹介ページは OAuth とセッションの設定は見ないが、`APP_ORIGIN` は読み、未設定か不正なら、これらを出さずに題と説明だけで開く。URL は要求の `Host` からは作らない。`ADMIN_OAUTH_CLIENT_SECRET` と `ADMIN_SESSION_SECRET` は秘密なので、本番は Secret Manager に置く。Cloud Run への注入は、`infra` フォルダの Terraform で行う。
 - 5 つすべて未設定: 開発では認証なしで通す。本番（`NODE_ENV=production`）では保護対象のパスが 503 になる。一部だけの設定や不正な値は、どの環境でも 503。
@@ -240,7 +240,7 @@ Google Cloud コンソールで、使うプロジェクトに次の手順で OAu
 | 全体の 1 日の上限 | 429 | 本日の受付は終了しました。明日またお試しください。 | 次の日本時間 0 時までの秒数 |
 
 - 429 は 3 種類（1 分の連打止め、来館者の 1 日、全体の 1 日）で文言が別。来館者の画面は `error` をそのまま表示する。
-- ログ: 429 は warn の `chat.rate_limited`（`scope` は `minute`・`visitor_daily`・`global_daily` の 3 つと、`retryAfterSec`）。503 は warn の `chat.closed`（`reason`）。受付の読み書きの例外は error の `chat.admission_failed`（例外の文言の中の来館者の番号は伏せる）。来館者の番号、IP アドレス、断った質問の文はどのログにも出さない。
+- ログ: 429 は warn の `chat.rate_limited`（`scope` は `minute`・`visitor_daily`・`global_daily` の 3 つと、`retryAfterSec`）。`scope` が `global_daily` のものは監視アラートの通知対象。503 は warn の `chat.closed`（`reason`）。受付の読み書きの例外は error の `chat.admission_failed`（例外の文言の中の来館者の番号は伏せる）。来館者の番号、IP アドレス、断った質問の文はどのログにも出さない。
 - 回数は、来館者の Cookie の番号ごとに数える。IP アドレスでは数えないので、施設の Wi-Fi など同じネットワークのほかの人の利用で質問できなくなることはない。`x-forwarded-for` は読まない。
 - 上限は `CHAT_RATE_LIMIT_PER_MINUTE`（既定 5）と `CHAT_RATE_LIMIT_PER_DAY`（既定 30）。0 を指定するとその上限は使わない（1 日の 0 では、来館者ごとの記録も読み書きしない）。不正値（数値でない・負・小数）は chat が 500 になる。1 分あたりはサーバーのメモリの中だけで数え、1 日あたりは日本時間の日付ごとに数える。
 - 1 分あたりの回数はプロセス内で数えるので、インスタンスが複数あれば実際の上限は「設定値 × インスタンス数」になり、インスタンスが止まると数え直しになる。厳密な課金上限ではなく、連打の抑止が目的。数える番号は最大 10,000 件で、満杯になったら古いものから消える。
@@ -258,6 +258,16 @@ Google Cloud コンソールで、使うプロジェクトに次の手順で OAu
 - 管理画面 `/admin/chat`（管理者だけ）で、チャットを 3 時間だけオンにする・今すぐオフにする、ができる。3 時間たつと自動でオフに戻る。これはデモを公開するための設定で、長さは `app/src/lib/chatControl/policy.ts` の定数 `CHAT_ENABLE_DURATION_MS` で決めている。設定が無い・読めないときはオフになり、来館者には「ただいまチャットは休止中です。」と表示される（503）。記録の日付の項目の形がおかしいとき、未来の日付のときも、オフ扱い（503）になる。デプロイしただけではチャットは受け付けないので、公開前に一度オンにする。
 - 全体の 1 日の上限（200 問）の対象は、来館者のチャットの受付だけ。管理者が知識の文章を登録・更新するときの AI の呼び出し（検索用の数値への変換）は、この上限の対象外で、数にも入らない。
 - 来館者に見せる文言（回数、休止、上限）は `/privacy` の本文にも書いてあるので、挙動を変えたら本文も直す。
+
+### 答えの後検査（`POST /api/chat`）
+
+2 段目の AI の答えは、返す前にサーバーが確かめる（`app/src/lib/chat/groundedFacts.ts`。呼び出しは `app/src/app/api/chat/route.ts`）。
+
+- 答えの中の時刻・金額・「無料」が、その回に AI に渡したデータ（選ばれたスポットの名前・ラベル・説明・位置の手がかり、ナレッジのタイトルと本文、エリア名、現在地の名前、エリアの案内文）に無ければ、その文を外し、確かな情報が無いことを伝える文を最後に足す。日本語は「時間・料金については、確かな情報がありません。」とエリアの案内文（未登録なら既定の文）、英語・韓国語・中国語（簡体字・繁体字）は固定の文。距離は差し替えの対象にしない。
+- 文を外した答えでも場所のピンは残し、ほかのピンが無ければ、エリアに設定した案内窓口のスポットのピンを立てる。
+- 扱いは `app/src/lib/chat/constants.ts` の定数 `FACT_CHECK_MODE` で切り替える（環境変数ではない）。`replace`（今の値）は差し替え、`record` は答えを変えずに件数だけを残す。
+- ログ: `chat.answer_generated` の `factCheck` に、データにも質問にも無い値の数（`time`・`price`・`free`）、質問にだけある値の数（`questionOnly`）、差し替えたか（`replaced`）を書く。外した文は残さない。
+- 拾えないものは、[README.md](../README.md) の「主な機能」にまとめている。
 
 ### 応答時間の上限と所要時間のログ（`POST /api/chat`）
 
@@ -298,13 +308,38 @@ Cloud Run は要求を 60 秒で打ち切る（504）。チャットはその前
 | `totalMs` | 要求の受け取りから、このログまで |
 
 - 失敗・時間切れのときは、そこまでに終わった段階だけが出る（並走中で終わっていない段階は出ない）。
-- 運用画面が読む `chat.answer_generated` の項目は変えていない（所要時間は `chat.timing` にだけ出す）。
+- 運用画面が読む `chat.answer_generated` には、所要時間の項目を足していない（所要時間は `chat.timing` にだけ出す）。
 
 ### Firestore の TTL（インフラ側の設定）
 
 - 来館者ごとの 1 日の回数の記録は、`kokodoko/default/visitorUsage/{来館者の番号}` に、日付・回数・`expireAt`（次の日本時間 0 時）を保存する。質問の内容は含めない。
 - 古い記録は、コレクショングループ `visitorUsage` の `expireAt` 項目の TTL（有効期限による自動削除）で消す。`expireAt` から TTL の削除までにはおよそ 1 日の幅があり、`/privacy` の本文も「日付が変わってからおよそ 1 日のうちに自動で消える」と述べている。
 - この TTL ポリシーは、アプリではなくインフラ側（`infra` フォルダの Terraform）で設定する。設定前でも回数の判定は正しく動き、古い記録が消えずに残るだけ。本文の「自動で消える」と食い違うので、公開前に設定を確かめる。
+
+## アクセス解析（Google アナリティクス）
+
+紹介ページ（`/`）だけに、Google アナリティクス 4（GA4）のタグを入れている。来館者画面、管理画面、`/privacy`、404 の画面では動かない。
+
+- **動く条件**: `APP_ORIGIN` が本番の公開元 URL（`https://kokodoko.kugetsu.com`）で、要求の `Host` も本番のホスト名で、パスが `/` のとき。手元の開発、CI のコンテナ、画面の試験、デプロイ前の確認用の URL（Cloud Run のタグ付き URL。`Host` が違う）では動かない。環境変数は増やしていない。判定は `app/src/lib/security/analytics.ts`、呼び出しは `app/src/middleware.ts`。測定 ID は `app/src/components/landing/landingAnalyticsTag.ts` の定数。
+- **公開元のドメインを変えるとき**: 次をすべて変える。本番の `APP_ORIGIN`、独自ドメインの向き先、`analytics.ts` の定数がそろっていないと、計測が止まる（誤った送信は起きない）。試験と CI の値がそろっていないと、CI が通らず、デプロイされない。
+  - 本番の環境変数 `APP_ORIGIN`
+  - 独自ドメインと DNS
+  - `app/src/lib/security/analytics.ts` の定数 `ANALYTICS_ORIGIN`
+  - `.github/workflows/ci.yml` のアクセス解析の手順の値（コンテナに渡す `APP_ORIGIN` と、要求に付ける `Host`）
+  - 本番の URL を直接書いている試験 `app/src/lib/security/analytics.test.ts`（ほかの試験は定数 `ANALYTICS_ORIGIN` を使う）
+  - `README.md` の本番の URL と、この文書に書いた本番の URL
+  - GA4 のデータストリームの URL
+  - Google の OAuth クライアントのリダイレクト URI（`<APP_ORIGIN>/auth/callback`。古いままだと管理画面にログインできない）
+  - 施設に貼った QR コード（URL にドメインが入るので、作り直して貼り替えるか、古いドメインから転送する）
+- **止め方**: 判定（`isAnalyticsEnabled`）が常に偽を返す変更を出す。動くことを前提にした試験と CI の手順は失敗するようになるので、同じ変更で直す（直さないと CI が通らず、デプロイされない）。`/privacy` の本文も合わせて直す。
+- **GA4 の管理画面で保つ設定**: `/privacy` の本文の記載と一致させるため、次のとおりにする。
+  - データ保持の期間は、イベントデータもユーザーデータも 2 か月（本文が、この期間で削除されると述べている）。
+  - データ保持の「新しいユーザー アクティビティのたびにリセット」はオフ（オンだと、再訪のたびに期限が延び、本文に書いた 2 か月で消えなくなる）。
+  - 拡張計測機能の「ブラウザの履歴イベントに基づくページの変更」はオフ（本文が、紹介ページでだけ使うと述べている）。
+  - Google シグナルは無効、Google 広告とはリンクしない（本文が、広告のための機能を使わないと述べている）。
+  - データ収集の、広告のパーソナライズは、すべての地域で許可しない（本文が、広告のための機能は使わない設定と述べている。タグ側でも無効にしている）。
+  - Google タグの設定の「ユーザー提供データ機能を許可する」はオフ（本文に書いていない情報を送らないため）。
+  - データ共有設定の「Google のプロダクトとサービス」はオフ（本文に書いた目的の外へ、データの使い道を広げない）。
 
 ## 品質ゲート
 
@@ -316,12 +351,13 @@ Cloud Run は要求を 60 秒で打ち切る（504）。チャットはその前
 | 2 | `npm run lint` | ESLint を警告 0 で通す（`--max-warnings 0`）。自動修正は `npm run lint:fix` |
 | 3 | `npm test` | Vitest（`vitest run`）。監視実行は `npm run test:watch` |
 | 4 | `npm run build` | 本番ビルド。型検査は `app/tsconfig.build.json` を使い、テストファイルと `vitest.config.mts` を除外する |
-| 任意 | `npm run test:coverage` | `vitest run --coverage`（`@vitest/coverage-v8`）。変更したモジュールの未通過の行を確認し、正常系・異常系・境界の抜けがあればテストを足す。計測対象は `src/**` と `scripts/**` の `.ts` / `.tsx` で、テスト本体・`types.ts`・`page.tsx`・`layout.tsx` は除く（`app/vitest.config.mts`） |
+| 任意 | `npm run test:coverage` | `vitest run --coverage`（`@vitest/coverage-v8`）。変更したモジュールの未通過の行を確認し、正常系・異常系・境界の抜けがあればテストを足す。計測対象は `src/**` と `scripts/**` の `.ts` / `.tsx` で、テスト本体・試験だけが使う補助（`testing.ts` など）・`page.tsx`・`layout.tsx` は除く（`types.ts` は計測する。`app/vitest.config.mts`） |
 
 - **画面の試験（Playwright）**: `npm run test:e2e`（`app/e2e/` の `*.spec.ts`。Vitest の対象外）。初回だけ `npx playwright install --only-shell chromium` でブラウザーを取る。試験が専用のポート 3210 で開発サーバーを自分で起動する（`app/playwright.config.ts`。手元の開発サーバーは使い回さない）ので、同じフォルダで `npm run dev` と同時に走らせない（`.next` を取り合う）。保存先はすべてメモリ上で、AI は呼ばない（`/api/chat` の応答は試験の中で差し替える）。CI では `e2e` ジョブが走り、デプロイの条件にもなる。失敗時は `playwright-report` と `test-results` が成果物に残る。
 - **Node.js**: 22.18 以上が必要（`app/package.json` の `engines.node`。評価スクリプト `app/scripts/eval-chat/cli.mjs` が TypeScript の型除去を使うため）。
 - **postcss の `overrides`**: `app/package.json` の `overrides` で next 配下の postcss を 8.5.31 以上にしている。next 15 が固定する 8.4.31 に既知の脆弱性があるため。next 16 へ更新するときに外す。
 - **テストの置き方**: 対象モジュールの隣に `*.test.ts` を置く（例: `src/lib/types.ts` の隣に `src/lib/types.test.ts`）。設定は `app/vitest.config.mts`（対象は `src/**/*.test.ts`、`@` エイリアス有効）。
+- **React のフックの試験**: Vitest の環境は `node` なので、ファイルの先頭に `// @vitest-environment jsdom` を付ける（jsdom と Testing Library は開発用の依存）。拡張子は `.test.ts`（`.test.tsx` は対象外）で、JSX を使わずに `renderHook` で書き、後片付けが自動で走らないので `afterEach(cleanup)` を入れる。手本は `app/src/components/visitor/hooks/`（jsdom に無い `matchMedia` などの偽物は、同じフォルダの `testing.ts`）。
 - **offline テストの書き方**: 外部サービスはすべて偽実装に差し替え、`afterEach` で `null` を渡して戻す（`__set*ForTest` は `NODE_ENV=production` では throw するので本番では呼べない）。
   - データ: `__setRepositoriesForTest(createMemoryRepositories(seed))`（`@/lib/data` と `@/lib/data/memory`）。
   - ファイル: `__setBlobStoreForTest(createMemoryBlobStore(seed))`（`@/lib/blob` と `@/lib/blob/memory`）。
@@ -345,6 +381,7 @@ Cloud Run は要求を 60 秒で打ち切る（504）。チャットはその前
   | `@google-cloud/discoveryengine` | なし（依存は削除済み。再導入しない） | `getKnowledgeSearch()`（`@/lib/search`） |
   | `@google-cloud/logging` | なし（依存は削除済み。再導入しない） | `getChatLogQuery()`（`@/lib/ops`） |
 - **ESLint の設定**: `app/eslint.config.mjs`（flat config）。`next build` 中の lint は `app/next.config.mjs` で無効にしてあるため、lint は必ず `npm run lint` で別に実行する。
+- **ログの出し方**: `app/src/lib/logger.ts` の構造化ロガー（`logger.info` / `warn` / `error`）で出す。`console` は ESLint で禁止（例外は `logger.ts` の `console.error` だけ）。イベント名（`event`）は `領域.スネークケース`（例: `spots.list_failed`）。例外はそのまま項目に入れると JSON で空になるので、`formatError(e)`（`app/src/lib/chat/errors.ts`）で整形するか、文言の文字列にする。項目名に `message` と `severity` は使わない（ロガーが付ける値を上書きする）。試験でログを確かめるときは、`captureLogs()`（`app/src/lib/auth/testing.ts`）などで `process.stdout.write` を受ける。
 - **CI**: GitHub Actions（`.github/workflows/ci.yml`）が、main 向け PR と main への push で、次の 3 ジョブを並列に実行する。
   - `quality-gates`: 依存を `npm ci` で入れたあと、`app` の 4 段（typecheck → lint → test → build。test の段は `npm run test:coverage`）を 1 ジョブで順に実行する。いずれかが失敗した時点で後続は実行しない。
   - `container`: `docker build -t kokodoko-app:ci app` でイメージを作り、次の確認を上から順に行う。サードパーティの action は使わず、`run:` のコマンドだけで書いている。失敗したときはコンテナのログを出力する。手元で同じ確認をする手順は「コンテナでの確認」節を参照。
@@ -356,8 +393,11 @@ Cloud Run は要求を 60 秒で打ち切る（504）。チャットはその前
     6. `/privacy` が、ログインなしで 200 で開き、検索に載せない指定（noindex）が付かないこと。`/privacy/xxx` と `/privacyabc` はログインへ 307 になること。
     7. 紹介ページ `/` が、GCP の設定も認証の設定も無いコンテナで 200 になり、noindex が付かず、公開元 URL が無いので SNS 用の URL（`og:url`）も出ないこと。認証の設定を渡したコンテナで、`og:url` が `APP_ORIGIN` から作った値（ビルド時の値で固まっていない）になり、`og:url` と `og:image` が `</head>` より前にあり、`og:image` の URL が取得できて `image/png` であること。偽の `Host` と `X-Forwarded-Host` を付けて取っても、200 で、`og:url`・canonical・`og:image` が `APP_ORIGIN` のままで、本文に偽のホスト名が現れないこと（URL を要求の `Host` から作る退行を検出する）。`POST /` が 401 で、`/admin/anchors` が `<APP_ORIGIN>/auth/login?next=%2Fadmin%2Fanchors` への 307 になること。
     8. 画像変換の入口 `/_next/image` が 404 を返すこと（`app/next.config.mjs` の `images.unoptimized` で塞いである。`/_next/` 配下は静的ファイルの配信のために公開のパスなので、認証では塞がれず、この確認で閉じていることを守る）。
-    9. 本番のイメージ（`NODE_ENV=production`）に `DATA_STORE=memory` を指定すると、データ保存を最初に使うとき（`/g/<ID>` の表示）に拒否され、その文言がコンテナのログに出ること。
-    10. 実行ユーザーが uid 1000（非 root）であること。
+    9. 認証の設定を渡したコンテナで、固定のセキュリティヘッダー（`app/next.config.mjs`）が、応答の作られ方によらず出ること。画面 `/`、API `/api/health`、middleware を通らないビルド成果物のファイル（`/_next/static/` 配下）、middleware が自分で返す応答（未ログインの `/admin` の 307）で、`Strict-Transport-Security: max-age=31536000`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: strict-origin-when-cross-origin` がこの値のとおりで（2 行になるとブラウザーがどちらを使うかを当てにできないので、同じヘッダーが 2 行出ても失敗）、`Permissions-Policy` が 1 行で `microphone=(self)` と `clipboard-write=(self)`（画面が使う機能）を含み、`X-Powered-By` が出ないこと。
+    10. 認証の設定を渡したコンテナで、middleware が応答ごとに作る CSP のヘッダーがちょうど 1 つ付くこと（今は実際に止める `Content-Security-Policy` を出している。記録だけの `Content-Security-Policy-Report-Only` へ戻すときにこの確認を書き換えずに済むように、どちらの名前でも受け付ける）。画面は `/`、`/privacy`、`/auth/signed-out`、`/_next/` 配下（`/_next/static/` を除く）の存在しないパス（404 の画面）を 2 回ずつ取り、HTML の全 `<script`（と、あれば `<style`）の nonce がヘッダーの nonce と一致し、2 回の nonce が違うこと（実際に止める指定では、一致しない script のある画面は動かなくなる。画面がビルド時の作り置きになる退行も検出する）。このコンテナは公開元 URL が本番ではないので `/` の CSP が Google Analytics の送信先を許さないことと、画面でない応答の `/api/health` の CSP が `default-src 'none'` で始まることも確かめる。
+    11. アクセス解析（「アクセス解析（Google アナリティクス）」節）が、本番の条件でだけ動くこと。`APP_ORIGIN` を `https://kokodoko.kugetsu.com` にしたコンテナを別に起動し（ほかの値は CI 専用のダミー値）、本番の `Host` ヘッダーを付けた `/` で、CSP が Google の送信先を許し、HTML にタグの指定が出て、全 `<script` の nonce が CSP の nonce と一致すること。同じコンテナの `Host` を付けない `/` と本番の `Host` を付けた `/privacy`、公開元 URL が本番でないコンテナに本番の `Host` を付けて取った `/` では、CSP に Google の送信先が無く、タグも出ないこと。curl でヘッダーと HTML を読むだけで、Google へは何も送らない（タグがブラウザーで読み込まれて動くことは、ここでは確かめない）。
+    12. 本番のイメージ（`NODE_ENV=production`）に `DATA_STORE=memory` を指定すると、データ保存を最初に使うとき（`/g/<ID>` の表示）に拒否され、その文言がコンテナのログに出ること。
+    13. 実行ユーザーが uid 1000（非 root）であること。
   - `e2e`: 依存を `npm ci` で入れ、`npx playwright install --with-deps --only-shell chromium` でブラウザーを取り、`npm run test:e2e` で画面の試験を実行する（上の「画面の試験（Playwright）」を参照）。失敗したときだけ `playwright-report` と `test-results` を成果物に 7 日残す。
 - **CI の実行環境**: Node は 22 系（`app/Dockerfile` の Node 22 に合わせる）、依存は `npm ci`（`app/package-lock.json` のハッシュで npm キャッシュを再利用）。1 回あたり約 2〜3 分。
 - **CI のビルド**: `npm run build` は環境変数・GCP 認証情報なしで実行する。環境変数不足で落ちた場合は、モジュールのトップレベルや静的生成で `env.*` を読んでいないかを確認する（`env.ts` の getter は関数内でのみ読む）。ダミー値を足して回避しない。
@@ -367,12 +407,13 @@ Cloud Run は要求を 60 秒で打ち切る（504）。チャットはその前
   - **やり直し**: 失敗した実行の「Re-run」は、その実行のコミットをもう一度デプロイする。「Re-run failed jobs」は、deploy だけが失敗していたら deploy だけを再実行し、CI は前回の成功が使われる。CI が失敗していたら、CI とそれを待つ deploy が再実行される。どちらも元の実行と同じコミットで動く。その後に新しい版がデプロイされていると、本番が古い版に戻るので、最新の実行でないときは「Re-run」ではなく手動の実行を使う。
   - **続けてマージしたとき**: デプロイは同時に 1 つだけで、実行中のものは取り消さず、後続を待たせる。前のデプロイが動いている間は、次の実行は CI も含めて待つ。待てるのは 1 つだけなので、待っている実行があるところへ次の実行が来ると、待っていた方は取り消される（実行一覧では取り消しと表示されるが、異常ではない）。各実行は push された時点の main の全体をビルドするので、通常は最後の push の版が本番になる。
   - **CI との関係**: デプロイは同じ実行の中で CI（`ci.yml`）を呼び、その成功を待ってから動く。CI が失敗すると deploy のジョブはスキップと表示され、本番には触れていない。デプロイが起動する push（変更に `app/` 配下か `.github/workflows/deploy.yml` 自身が含まれる main への push）では、CI が単独で 1 回、Deploy の中で 1 回の計 2 回走る。それ以外の push では単独の 1 回だけ走る。main の全コミットの CI 結果を残すために、この重複を許容している。
-  - **流れ**: CI の 3 ジョブ（`quality-gates`・`container`・`e2e`）が通ってから、`app` のイメージをビルド（CI の `container` ジョブと同じ指定）→ Workload Identity 連携で認証（鍵ファイルは使わない）→ Artifact Registry へ push（タグはコミット ID の 7 桁）→ そのダイジェストを指定して、トラフィックなし・タグなしで新しいリビジョンを作る → サービスを読み、(1) 状態が今の設定を反映している（観測済みの世代がサービスの世代と一致する）(2) 設定のイメージが今回のダイジェスト (3) 最後に作られたリビジョンの名前がリビジョン名の形（英小文字・数字・ハイフン）、の 3 点を確かめる → 確かめたリビジョン名を明示して、この実行専用のタグを付ける（このとき新しいリビジョンが起動する）→ 最新の Ready なリビジョンが今回のリビジョンに進むまで読み直して確かめる（5 秒おきに最大 6 回。進まなければ失敗）→ タグ付き URL で次の 5 点を確かめる（転送は追わない。5 点がそろうまで 5 秒おきに最大 24 回、約 2 分）→ 切り替えの直前にサービスを読み直し、最後に作られたリビジョンと最新の Ready なリビジョンがどちらも確かめたリビジョンであることを確かめる → 最新のリビジョンへの追従 100% に戻し、タグを外す → 切り替えの後の状態（最後に作られたリビジョンと最新の Ready なリビジョンが確かめたリビジョンで、最新追従が 100%）を読み直して確かめる → イメージの保持用タグ（`live` / `previous`）を付け替える（下記）。
+  - **流れ**: CI の 3 ジョブ（`quality-gates`・`container`・`e2e`）が通ってから、`app` のイメージをビルド（CI の `container` ジョブと同じ指定）→ Workload Identity 連携で認証（鍵ファイルは使わない）→ Artifact Registry へ push（タグはコミット ID の 7 桁）→ そのダイジェストを指定して、トラフィックなし・タグなしで新しいリビジョンを作る → サービスを読み、(1) 状態が今の設定を反映している（観測済みの世代がサービスの世代と一致する）(2) 設定のイメージが今回のダイジェスト (3) 最後に作られたリビジョンの名前がリビジョン名の形（英小文字・数字・ハイフン）、の 3 点を確かめる → 確かめたリビジョン名を明示して、この実行専用のタグを付ける（このとき新しいリビジョンが起動する）→ 最新の Ready なリビジョンが今回のリビジョンに進むまで読み直して確かめる（5 秒おきに最大 6 回。進まなければ失敗）→ タグ付き URL で次の 6 点を確かめる（転送は追わない。6 点がそろうまで 5 秒おきに最大 24 回、約 2 分）→ 切り替えの直前にサービスを読み直し、最後に作られたリビジョンと最新の Ready なリビジョンがどちらも確かめたリビジョンであることを確かめる → 最新のリビジョンへの追従 100% に戻し、タグを外す → 切り替えの後の状態（最後に作られたリビジョンと最新の Ready なリビジョンが確かめたリビジョンで、最新追従が 100%）を読み直して確かめる → イメージの保持用タグ（`live` / `previous`）を付け替える（下記）。
     - `/api/health` が 200
     - `/admin` が `/auth/login?next=%2Fadmin`（本番の `APP_ORIGIN` 基準）への 307（503 は認証の設定の誤り）
     - `/auth/login` が Google の認可エンドポイント（`https://accounts.google.com/o/oauth2/v2/auth`）への 302
     - `/g/deploy-smoke-nonexistent-anchor`（実在しない QR の ID）が 200 で、本文に「QRが見つかりません」を含む（Firestore の読み取りまで届いた印。`/api/health` が通った試行でだけ確かめる。500 や文言なしは、DB まで届いたことを確かめられていない。実行用サービスアカウントの権限、`FIRESTORE_PROJECT_ID` の設定、描画の失敗、文言の変更を確かめる）
     - `/`（紹介ページ）が 200 で、本文の SNS 用の URL（`og:url`）が `https://` で始まり、そのホストが確認に使っているタグ付き URL のホストと違う（公開元 URL `APP_ORIGIN` を実行時に読めていて、要求のホストから作っていない印。`/api/health` が通った試行でだけ確かめる。紹介ページの文言には頼らない）
+    - `/` の応答に CSP のヘッダー（記録だけの `Content-Security-Policy-Report-Only` か、実際に止める `Content-Security-Policy` のどちらか）が 1 つあり、HTML の全 `<script` の nonce がヘッダーの nonce と一致する（外れるのは、middleware がヘッダーを付けていないか、画面がビルド時の作り置きになった場合。`/api/health` が通った試行でだけ、1 つ上の確認で取った `/` の応答を使って確かめる）
   - **タグを作成と同時に付けない理由**: リビジョンの作成と同時にタグを付けると、gcloud がリビジョン名をサービスの設定に固定で書き込み、Terraform の差分になるため。作られたリビジョンを確かめてから、そのリビジョン名を明示してタグを付ける（最新追従を指す値にすると、後から作られた別のリビジョンへタグが移りうる）。タグの名前は `ci-<コミット ID の 7 桁>-<実行 ID>-<試行回数>`で、同じコミットを再実行しても前回のタグと取り違えない。
   - **作成直後に Ready を確かめない理由**: トラフィックもタグも無いリビジョンは、Cloud Run が退役扱いにして起動させず、サービスの「最新の Ready なリビジョン」も進まない（直前のリビジョンのまま）。そのため、タグを付ける前に確かめるのは上の 3 点で、Ready ではない。起動の成功は、タグを付けて起動させた後に、最新の Ready なリビジョンが今回のリビジョンに進むことで確かめる。(2) でリビジョン側のイメージを比べないのは、リビジョンには Cloud Run が解決した実行環境別のダイジェストが入り、push した目次（イメージインデックス）のダイジェストと一致しないため。
   - **変えるもの**: イメージとトラフィックだけ。環境変数・シークレットなどサービスの他の設定はインフラ側の Terraform が管理しているので、ワークフローでは変えない。

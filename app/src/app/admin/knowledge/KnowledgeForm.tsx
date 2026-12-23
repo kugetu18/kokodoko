@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useRouter } from 'next/navigation';
 
 interface Props {
@@ -10,6 +10,11 @@ interface Props {
 
 export default function KnowledgeForm({ areaId }: Props) {
   const router = useRouter();
+  // 見出し（label）と入力欄を結び付ける id。name は付けない（画面の準備前に送信されると、
+  // 入力内容が URL に載ってしまうため）。
+  const idPrefix = useId();
+  const titleId = `${idPrefix}-title`;
+  const contentId = `${idPrefix}-content`;
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [busy, setBusy] = useState(false);
@@ -59,8 +64,13 @@ export default function KnowledgeForm({ areaId }: Props) {
   return (
     <form onSubmit={handleSubmit} className="space-y-2 text-sm">
       <div>
-        <label className="block text-xs text-gray-600 mb-0.5">タイトル *</label>
+        {/* 必須の印は見た目だけに残し、読み上げには aria-required で伝える */}
+        <label htmlFor={titleId} className="block text-xs text-gray-600 mb-0.5">
+          タイトル <span aria-hidden="true">*</span>
+        </label>
         <input
+          id={titleId}
+          aria-required="true"
           className="w-full border border-gray-300 rounded-md px-2 py-1"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
@@ -68,8 +78,12 @@ export default function KnowledgeForm({ areaId }: Props) {
         />
       </div>
       <div>
-        <label className="block text-xs text-gray-600 mb-0.5">本文 *</label>
+        <label htmlFor={contentId} className="block text-xs text-gray-600 mb-0.5">
+          本文 <span aria-hidden="true">*</span>
+        </label>
         <textarea
+          id={contentId}
+          aria-required="true"
           className="w-full border border-gray-300 rounded-md px-2 py-1 h-40 font-mono"
           value={content}
           onChange={(e) => setContent(e.target.value)}

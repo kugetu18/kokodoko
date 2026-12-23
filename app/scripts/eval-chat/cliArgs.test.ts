@@ -108,6 +108,8 @@ describe('parseCliArgs: compare と help', () => {
     expect(parseCliArgs(['--help'], ctx)).toEqual({ kind: 'help' });
     expect(parseCliArgs(['-h'], ctx)).toEqual({ kind: 'help' });
     expect(USAGE).toContain('--compare');
+    // 名前を挙げたときだけ選ぶ種類は、使い方に名前が無いと指定できない
+    for (const name of ['foreignNone', 'foreignPlace', 'nonPlace', 'groundedFact']) expect(USAGE).toContain(name);
   });
 });
 

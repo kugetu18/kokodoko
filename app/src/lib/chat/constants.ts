@@ -1,7 +1,7 @@
-// チャット API の出力トークン上限・入力長・応答時間の上限の定数。
+// チャット API の出力トークン上限・入力長・応答時間の上限・答えの確かめ方の定数。
 
 export const MAX_MESSAGE_LENGTH = 500;
-// Stage1 は { spotIds, needsKnowledge } の小さな JSON だけを返すため、thinking 込みでも 2k で十分。
+// Stage1 は { spotIds, needsKnowledge, questionKind } の小さな JSON だけを返すため、thinking 込みでも 2k で十分。
 export const MAX_STAGE1_OUTPUT_TOKENS = 2048;
 // Stage2 は複数件の回答テキスト + spots 配列を生成する。thinking が動的に伸びるため、
 // 8 件程度の案内でも安全に収まるよう余裕を持たせる。実消費に対して課金されるので上限を
@@ -42,3 +42,14 @@ export const STAGE2_TIMEOUT_MS = 25_000;
 export const MIN_STAGE_BUDGET_MS = 2_000;
 /** AI を呼ぶ前の読み込み（エリア、スポットとアンカー）それぞれの上限。 */
 export const PRE_LLM_LOAD_TIMEOUT_MS = 5_000;
+
+// ---- 答えの中の時間・料金の確かめ方 ----
+
+/**
+ * データに無い時刻・金額・「無料」が答えにあったときの扱い。
+ *  - 'replace': その文だけを外し、確かな情報が無いことを伝える文に差し替える
+ *  - 'record': 答えは変えず、件数だけをログに残す
+ */
+export type FactCheckMode = 'replace' | 'record';
+/** 誤った時間・料金を見せる害の方が、「分からない」と答える害より大きいので、差し替える。 */
+export const FACT_CHECK_MODE: FactCheckMode = 'replace';

@@ -21,6 +21,7 @@ import {
 } from '@/lib/adminInput';
 import { GLOBAL_AREA_ID } from '@/lib/areaKnowledge';
 import { getBlobStore, InvalidBlobKeyError } from '@/lib/blob';
+import { formatError } from '@/lib/chat/errors';
 import { getRepositories } from '@/lib/data';
 import { generateId } from '@/lib/id';
 import {
@@ -31,6 +32,7 @@ import {
   TITLE_TOO_LONG_MESSAGE,
 } from '@/lib/knowledge/paths';
 import { syncPendingKnowledgeDocs } from '@/lib/knowledge/sync';
+import { logger } from '@/lib/logger';
 import { GENERIC_UPSERT_FAILURE_MESSAGE, getKnowledgeSearch, KnowledgeSearchError } from '@/lib/search';
 import type { KnowledgeDoc } from '@/lib/types';
 
@@ -50,7 +52,7 @@ export async function GET(request: NextRequest) {
     const docs = await syncPendingKnowledgeDocs(firestoreDocs, 'knowledge:GET');
     return NextResponse.json({ success: true, docs });
   } catch (error) {
-    console.error('[knowledge:GET] error:', error);
+    await logger.error({ event: 'knowledge.list_failed', error: formatError(error) });
     return NextResponse.json(
       { success: false, error: 'failed to list knowledge' },
       { status: 500 }
@@ -119,9 +121,9 @@ export async function POST(request: NextRequest) {
         syncedAt = Date.now();
       }
     } catch (err) {
-      console.error('[knowledge:POST] 索引への登録に失敗:', err);
+      await logger.error({ event: 'knowledge.index_failed', operation: 'create', error: formatError(err) });
       syncStatus = 'failed';
-      // KnowledgeSearchError 以外の失敗（設定の誤りなど）は固定文言にする。詳細は console.error にだけ出す。
+      // KnowledgeSearchError 以外の失敗（設定の誤りなど）は固定文言にする。詳細はログにだけ出す。
       syncError = err instanceof KnowledgeSearchError ? err.message : GENERIC_UPSERT_FAILURE_MESSAGE;
     }
 
@@ -145,7 +147,7 @@ export async function POST(request: NextRequest) {
     if (error instanceof InvalidBlobKeyError) {
       return badRequest(INVALID_AREA_ID_MESSAGE);
     }
-    console.error('[knowledge:POST] error:', error);
+    await logger.error({ event: 'knowledge.create_failed', error: formatError(error) });
     return NextResponse.json(
       { success: false, error: 'failed to ingest knowledge' },
       { status: 500 }

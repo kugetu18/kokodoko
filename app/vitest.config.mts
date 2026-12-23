@@ -21,11 +21,16 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'text-summary'],
       include: ['src/**/*.ts', 'src/**/*.tsx', 'scripts/**/*.ts'],
-      // テスト本体・型定義のみのファイル・React 画面は計測しても意味がないため除外する
-      // （画面は route テストの対象外のため）
+      // テスト本体と、試験だけが使う補助（偽物や共通の道具。アプリや評価の実行からは読み込まない）は除外する。
+      // 補助を数えると、製品のコードの数字が実際より高く出る。
+      // page.tsx と layout.tsx は、大半に試験が無いので、今は計測しない。
+      // types.ts は、検査の関数やエラーのクラスなど実行されるコードを持つものがあるので除外しない
+      // （型だけのファイルは数字に影響しない）。
       exclude: [
         '**/*.test.ts',
-        '**/types.ts',
+        'src/lib/auth/testing.ts',
+        'src/lib/search/testing/**',
+        'src/components/visitor/hooks/testing.ts',
         'src/app/**/page.tsx',
         'src/app/**/layout.tsx',
       ],

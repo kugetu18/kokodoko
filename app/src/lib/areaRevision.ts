@@ -9,13 +9,15 @@
  * 維持し、cache 無効化の遅延は TTL（1 時間）が補う。
  */
 import { getRepositories } from '@/lib/data';
+import { logger } from '@/lib/logger';
 
 export async function incrementSpotsRevision(areaId: string): Promise<void> {
   if (!areaId) return;
   try {
     await getRepositories().areas.incrementSpotsRevision(areaId);
   } catch (err) {
-    console.warn('[areaRevision] failed to increment spotsRevision:', {
+    await logger.warn({
+      event: 'area.revision_increment_failed',
       areaId,
       error: err instanceof Error ? err.message : String(err),
     });

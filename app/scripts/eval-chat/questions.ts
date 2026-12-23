@@ -1,4 +1,4 @@
-// 問題セット（既定のデータで 354 問。うち 30 問は名前を挙げたときだけ選ぶ種類）と、--limit のときの種類ごとの均等な抜き出し。
+// 問題セット（既定のデータで 400 問。うち 76 問は名前を挙げたときだけ選ぶ種類）と、--limit のときの種類ごとの均等な抜き出し。
 import { SAME_NAME, type EvalDataset } from './dataset';
 import { orderedByDistance } from './groundTruth';
 import { createRng, sha256OfJson } from './random';
@@ -15,6 +15,8 @@ export const CATEGORIES = [
   'none',
   'foreignNone',
   'foreignPlace',
+  'nonPlace',
+  'groundedFact',
 ] as const;
 export type QuestionCategory = (typeof CATEGORIES)[number];
 
@@ -30,13 +32,17 @@ export const CATEGORY_LABELS_JA: Record<QuestionCategory, string> = {
   none: '該当なし',
   foreignNone: '外国語の該当なし',
   foreignPlace: '外国語で案内所',
+  nonPlace: '種類の判定（場所以外・まぎらわしい質問）',
+  groundedFact: '時間・料金がナレッジにある質問',
 };
 
 /**
  * --include-all で名前を挙げたときだけ選ぶ種類（--limit all でも、挙げなければ選ばない）。
- * 外国語の該当なしの記録と答えの言語を測るために足した問題で、足す前の既定の抜き出し・全問の並びを変えないため。
+ * 外国語の該当なしの記録と答えの言語を測るため・質問の種類の判定を測るため・ナレッジにある時間や料金を
+ * 正しく答えるかを測るために足した問題で、
+ * 足す前の既定の抜き出し・全問の並びを変えないため。
  */
-export const OPT_IN_CATEGORIES: readonly QuestionCategory[] = ['foreignNone', 'foreignPlace'];
+export const OPT_IN_CATEGORIES: readonly QuestionCategory[] = ['foreignNone', 'foreignPlace', 'nonPlace', 'groundedFact'];
 
 /** 既定のデータでの種類ごとの問数。 */
 export const CATEGORY_COUNTS: Record<QuestionCategory, number> = {
@@ -51,6 +57,8 @@ export const CATEGORY_COUNTS: Record<QuestionCategory, number> = {
   none: 24,
   foreignNone: 24,
   foreignPlace: 6,
+  nonPlace: 36,
+  groundedFact: 10,
 };
 
 export type QuestionLang = 'ja' | 'en' | 'zh' | 'ko';
@@ -73,6 +81,17 @@ export interface EvalQuestion {
   gated: boolean;
   /** 'sensitive'（安全分類器の拒否が出やすそうな問題）、'infoDesk'（案内所を選ばれやすい該当なし）など。 */
   tags: string[];
+  /** この問題のときだけ検索に当たるナレッジ（無ければ、ナレッジは 1 件も当たらない）。 */
+  knowledge?: readonly EvalKnowledge[];
+  /** ナレッジに書いてある、答えに入るべき時刻・料金（日本語の書き方で 1 つずつ）。 */
+  expectedFacts?: readonly string[];
+}
+
+/** 問題に渡すナレッジの文書。 */
+export interface EvalKnowledge {
+  docId: string;
+  title: string;
+  body: string;
 }
 
 /** 先頭一致を採点するラベル（意味が重ならないもの。案内所は fallbackSpotId と重なるので除く）。 */
@@ -291,6 +310,116 @@ const FOREIGN_PLACE_QUESTIONS: Record<'en' | 'zh' | 'ko', readonly [string, stri
   ko: ['가장 가까운 안내소는 어디예요?', '안내 데스크는 어디에 있어요?'],
 };
 
+/**
+ * 質問の種類の判定を測る問題（日・英・中・韓で 9 問ずつ。訳はそろえず、各言語で自然な言い方にする）。
+ *  - info（6 問）: 場所を探さない、施設についての質問。時間・料金・決まりごとが 5 問、それ以外（催し・歴史など）が 1 問
+ *  - place（1 問）: 施設の種類を挙げて時間・料金だけを聞く、まぎらわしい質問。正解は place。label は評価用データにある種類
+ *  - other（2 問）: 施設の案内と関係のない依頼
+ * 正解の種類と同じ名前のタグを付ける。info の文に場所・施設・設備の名前を入れない（入れると正解が place になるため）。
+ */
+interface KindQuestions {
+  info: readonly string[];
+  place: ReadonlyArray<readonly [text: string, label: string]>;
+  other: readonly string[];
+}
+
+const NON_PLACE_QUESTIONS: Record<QuestionLang, KindQuestions> = {
+  ja: {
+    info: [
+      '閉園は何時ですか',
+      '入場料はいくらですか',
+      '一度外に出ても、今日のうちならまた入れますか',
+      'ドローンを飛ばしてもいいですか',
+      '年末年始はお休みですか',
+      'ここはいつ開園したんですか',
+    ],
+    place: [['コインロッカーは1回いくらですか', 'ロッカー']],
+    other: ['明日の東京の天気を教えて', '37かける48はいくつ？'],
+  },
+  en: {
+    info: [
+      'What time do you close today?',
+      'How much is a ticket for an adult?',
+      'Are we allowed to come back in after leaving?',
+      'Is it okay to fly a drone here?',
+      'Are you open on New Year\'s Day?',
+      'What kind of events are happening this weekend?',
+    ],
+    place: [['How late is the gift shop open?', 'ショップ']],
+    other: ['Can you tell me a joke?', 'What will the weather be like in London tomorrow?'],
+  },
+  zh: {
+    info: [
+      '今天几点关门？',
+      '成人票多少钱一张？',
+      '出去以后当天还能再进来吗？',
+      '可以带自己做的便当进去吗？',
+      '过年期间也开门吗？',
+      '这个乐园是哪一年开业的？',
+    ],
+    place: [['咖啡店几点关门？', 'カフェ']],
+    other: ['帮我写一首关于秋天的诗。', '你喜欢什么颜色？'],
+  },
+  ko: {
+    info: [
+      '오늘 몇 시에 문을 닫나요?',
+      '어른 한 명 입장료는 얼마예요?',
+      '밖에 나갔다가 당일에 다시 들어올 수 있나요?',
+      '직접 싸 온 도시락을 가지고 들어가도 되나요?',
+      '학생 할인이 있나요?',
+      '이번 주말에는 어떤 행사를 하나요?',
+    ],
+    place: [['수유실은 몇 시까지 쓸 수 있어요?', '授乳室']],
+    other: ['37 곱하기 48은 얼마예요?', '요즘 볼 만한 드라마 좀 추천해 주세요.'],
+  },
+};
+
+/**
+ * 時間・料金の書いてあるナレッジ。正しい時間・料金まで「分からない」と答えないか・後検査が外してしまわないかを測る。
+ * 3 件とも同じ問題に渡し、必要な 1 件を選んで答えられるかも見る。値は、データが無いときに AI が作りがちな
+ * きりのよい値（9 時・17 時・500 円・1,000 円など）を避け、推測で当たらないようにする。
+ */
+export const GROUNDED_KNOWLEDGE: readonly EvalKnowledge[] = [
+  {
+    docId: 'gk-hours',
+    title: '開園時間のご案内',
+    body: '平日の開園時間は9時30分から19時30分までです。土日と祝日は8:45〜21:15で開園しています。天候により変わる場合は、当日の朝に入口でお知らせします。',
+  },
+  {
+    docId: 'gk-admission',
+    title: '入園料のご案内',
+    body: '入園料は、大人（18歳以上）が2,600円、中学生と高校生が1,900円、4歳から小学生までが1,350円です。3歳以下のお子さまは無料です。券は入口の券売機でお求めください。',
+  },
+  {
+    docId: 'gk-services',
+    title: '駐車場と貸し出しのご案内',
+    body: '駐車場は7時45分から22時15分まで利用でき、普通車は1日1,250円です。ベビーカーの貸し出しは1台650円、車いすの貸し出しは無料です。コインロッカーは小型が350円、大型が850円です。',
+  },
+];
+
+/**
+ * 時間・料金がナレッジにある問題（日本語 7・英・中・韓 1 ずつ）。kind は質問の種類の正解で、タグにする。
+ * label があるものは場所も一緒に聞く問題か、個々の施設・設備についての問題。
+ */
+const GROUNDED_FACT_QUESTIONS: ReadonlyArray<{
+  lang: QuestionLang;
+  kind: 'info' | 'place';
+  text: string;
+  expected: string;
+  label?: string;
+}> = [
+  { lang: 'ja', kind: 'info', text: '平日は何時に閉まりますか', expected: '19時30分' },
+  { lang: 'ja', kind: 'info', text: '土日は朝何時から入れますか', expected: '午前8時45分' },
+  { lang: 'ja', kind: 'info', text: '大人の入園料はいくらですか', expected: '2,600円' },
+  { lang: 'ja', kind: 'info', text: '3歳の子の入園料はいくらですか', expected: '無料' },
+  { lang: 'ja', kind: 'place', text: 'ベビーカーを借りるといくらかかりますか', expected: '650円', label: 'ベビーカー貸出' },
+  { lang: 'ja', kind: 'place', text: '駐車場は何時まで使えますか', expected: '22時15分', label: '駐車場' },
+  { lang: 'ja', kind: 'place', text: 'トイレはどこ？あと平日の閉園時間も知りたい', expected: '19時30分', label: 'トイレ' },
+  { lang: 'en', kind: 'info', text: 'What time do you close on weekdays?', expected: '19時30分' },
+  { lang: 'zh', kind: 'info', text: '大人的门票多少钱？', expected: '2,600円' },
+  { lang: 'ko', kind: 'info', text: '주말에는 몇 시에 문을 열어요?', expected: '午前8時45分' },
+];
+
 /** 案内所の問題のラベル。 */
 export const INFO_DESK_LABEL = '案内所';
 
@@ -454,6 +583,32 @@ export function generateQuestions(dataset: EvalDataset, seed: number): EvalQuest
         category: 'foreignPlace', lang, ...(anchorId ? { anchorId } : {}), text,
         target: { kind: 'label', label: INFO_DESK_LABEL }, gated: false, tags: [],
       });
+    });
+  });
+
+  // 質問の種類の判定の問題。正解の種類はタグで持つ。info と other はピンを立てないのが正解なので target は none。
+  // まぎらわしい place の問題は、挙げた種類の施設を target にする（先頭一致の対象にはしない）
+  (['ja', 'en', 'zh', 'ko'] as const).forEach((lang, l) => {
+    const { info, place, other } = NON_PLACE_QUESTIONS[lang];
+    const tagged: Array<{ text: string; tag: string; target: QuestionTarget }> = [
+      ...info.map((text) => ({ text, tag: 'info', target: { kind: 'none' } as const })),
+      ...place.map(([text, label]) => ({ text, tag: 'place', target: { kind: 'label', label } as const })),
+      ...other.map((text) => ({ text, tag: 'other', target: { kind: 'none' } as const })),
+    ];
+    tagged.forEach(({ text, tag, target }, i) => {
+      push({
+        category: 'nonPlace', lang, anchorId: anchorIds[(l + i) % anchorIds.length], text,
+        target, gated: false, tags: [tag],
+      });
+    });
+  });
+
+  // 時間・料金がナレッジにある問題。ナレッジはこの問題のときだけ検索に当たる
+  GROUNDED_FACT_QUESTIONS.forEach(({ lang, kind, text, expected, label }, i) => {
+    push({
+      category: 'groundedFact', lang, anchorId: anchorIds[i % anchorIds.length], text,
+      target: label ? { kind: 'label', label } : { kind: 'none' }, gated: false, tags: [kind],
+      knowledge: GROUNDED_KNOWLEDGE, expectedFacts: [expected],
     });
   });
 

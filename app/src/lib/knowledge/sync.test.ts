@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureLogs } from '@/lib/auth/testing';
 import { __setRepositoriesForTest } from '@/lib/data';
 import { createMemoryRepositories } from '@/lib/data/memory';
 import { __setKnowledgeSearchForTest } from '@/lib/search';
@@ -16,10 +17,10 @@ const doc = (id: string, extra: Partial<KnowledgeDoc> = {}): KnowledgeDoc => ({
   ...extra,
 });
 
-let warn: ReturnType<typeof vi.spyOn>;
+let logs: ReturnType<typeof captureLogs>;
 
 beforeEach(() => {
-  warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  logs = captureLogs();
 });
 
 afterEach(() => {
@@ -38,7 +39,7 @@ describe('syncPendingKnowledgeDocs', () => {
     const out = await syncPendingKnowledgeDocs(docs, 'test');
 
     expect(out).toBe(docs);
-    expect(warn).not.toHaveBeenCalled();
+    expect(logs).toEqual([]);
     // failNext が消費されていない = findIndexed を呼んでいない
     await expect(search.findIndexed([])).rejects.toThrow();
   });
@@ -83,8 +84,25 @@ describe('syncPendingKnowledgeDocs', () => {
 
     expect(out).toBe(docs);
     expect(await repos.knowledgeDocs.get('k1')).toMatchObject({ syncStatus: 'pending' });
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(String(warn.mock.calls[0][0])).toContain('[test-label]');
+    expect(logs).toEqual([
+      expect.objectContaining({
+        severity: 'WARNING',
+        event: 'knowledge.sync_check_failed',
+        source: 'test-label',
+        error: expect.any(String),
+      }),
+    ]);
+  });
+
+  it('確認の失敗が Error でなくても、内容を残す', async () => {
+    const docs = [doc('k1')];
+    __setRepositoriesForTest(createMemoryRepositories({ knowledgeDocs: docs }));
+    const search = createMemoryKnowledgeSearch();
+    vi.spyOn(search, 'findIndexed').mockRejectedValueOnce('raw failure');
+    __setKnowledgeSearchForTest(search);
+
+    expect(await syncPendingKnowledgeDocs(docs, 'test')).toBe(docs);
+    expect(logs).toEqual([expect.objectContaining({ event: 'knowledge.sync_check_failed', error: 'raw failure' })]);
   });
 
   it('Repository の更新に失敗しても、昇格後の一覧を返す', async () => {

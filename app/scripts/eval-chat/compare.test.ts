@@ -71,6 +71,38 @@ describe('buildCompareMarkdown', () => {
     expect(md).not.toContain('採用候補');
   });
 
+  it('質問の種類の判定の指標が無い古い run と並べても作れる（その列は「—」）', () => {
+    const current = makeRun({ label: 'new' });
+    current.metrics.questionKind = { all: r(3, 4), place: r(2, 2), info: r(1, 2), other: r(0, 0) };
+    current.metrics.reference.nonPlacePinned = r(1, 8);
+    const zero = { any: r(0, 4), time: r(0, 4), price: r(0, 4), free: r(0, 4), distance: r(0, 4), internalIds: r(0, 4) };
+    current.metrics.facts = {
+      raw: { ...zero, any: r(1, 4), time: r(1, 4) },
+      visible: zero,
+      grounded: { rawFound: r(2, 2), visibleFound: r(1, 2), lost: r(1, 2), rawUngrounded: r(0, 2), visibleUngrounded: r(0, 2) },
+    };
+    const md = buildCompareMarkdown([
+      { dir: '/a', run: makeRun({ label: 'old' }) },
+      { dir: '/b', run: current },
+    ]);
+    const missing = '—（この版の run.json に無い）';
+    for (const [label, cell] of [
+      ['質問の種類の判定が合った率', '75.0%（3/4）'],
+      ['　同（正解が place のチャットだけ）', '100.0%（2/2）'],
+      ['　同（正解が info のチャットだけ）', '50.0%（1/2）'],
+      ['　同（正解が other のチャットだけ）', '—（0 件）'],
+      ['場所を聞かない質問で、通常のピンが立った率', '12.5%（1/8）'],
+    ]) {
+      expect(md).toContain(['', label, missing, cell, ''].join(' | ').trim());
+    }
+    // データに無い時間・料金の指標も、無い run の列は「—」
+    expect(md).toContain(`| データに無い時刻・金額・無料を答えた率（AI の生の答え） | ${missing} | 25.0%（1/4） |`);
+    expect(md).toContain(`| データに無い時刻・金額・無料を答えた率（来館者に見えた答え） | ${missing} | 0.0%（0/4） |`);
+    expect(md).toContain(`同（AI は正しく答えたのに、後検査で消えた率） | ${missing} | 50.0%（1/2） |`);
+    // 指標が無いことだけでは、版の違いの警告を出さない
+    expect(md).not.toContain('## 警告');
+  });
+
   it('単価表に無いモデルの run は「不明」と出し、出典が table 以外の run に警告を出す', () => {
     const runs = [makeRun(), makeRun({ model: 'mystery', known: false }), makeRun({ model: 'custom', priceSource: 'env' })];
     const md = buildCompareMarkdown(runs.map((run, i) => ({ dir: `/${i}`, run })));

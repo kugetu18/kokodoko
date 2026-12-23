@@ -232,7 +232,8 @@ export function centerPointScroll(
  * マップ wrapper は width = zoom * containerW で、zoom=1.0 のとき横幅は container にちょうど収まる。
  * 不足するのは縦方向だけなので、container の高さを覆うのに必要な zoom を返す。
  * 縦長マップは zoom=1.0 で既に縦が余る / はみ出るため 1.0 を返す（cover 不要）。
- * 上限の clamp（MAX_ZOOM）は呼び出し側（useMapGesture.setZoom）が行う。
+ * 上限（MAX_ZOOM）では切らないので、呼び出し側で切る。倍率を設定する側も、最初の位置を計算する側も、
+ * 切った後の値を使う（位置だけ別の倍率で計算すると、中央から外れる）。
  */
 export function computeCoverZoom(
   containerW: number,

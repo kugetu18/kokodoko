@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  countNonPlaceQuestions,
   groupNoHitChats,
   NO_HIT_GROUP_LIMIT,
   normalizeNoHitQuestion,
+  splitNoHitGroups,
   takeTopNoHitGroups,
   type NoHitGroup,
 } from '@/components/admin/operations/noHitGroups';
@@ -274,6 +276,7 @@ describe('groupNoHitChats', () => {
       latestAt: e.timestamp,
       representative: 'トイレはどこですか？',
       fallbackPinCount: 1,
+      kindCounts: { place: 0, info: 0, other: 0, unknown: 1 },
       entries: [e],
     });
   });
@@ -608,5 +611,130 @@ describe('takeTopNoHitGroups', () => {
     expect(page.groups).toHaveLength(1);
     expect(page.restGroupCount).toBe(3);
     expect(page.restCount).toBe(3 + 2 + 1);
+  });
+});
+
+// 指定した種類の記録を、同じ質問文で回数ぶん作る。kind が undefined なら、種類の記録が無いもの。
+function entriesOfKind(
+  userMessage: string,
+  kind: ChatLogEntry['questionKind'],
+  times: number,
+): ChatLogEntry[] {
+  return Array.from({ length: times }, (_, i) =>
+    entry(userMessage, i, kind === undefined ? {} : { questionKind: kind }),
+  );
+}
+
+describe('groupNoHitChats（質問の種類の回数）', () => {
+  it('種類ごとに数え、項目の無い記録は unknown と数える', () => {
+    const [group] = groupNoHitChats([
+      ...entriesOfKind('営業時間', 'place', 1),
+      ...entriesOfKind('営業時間', 'info', 3),
+      ...entriesOfKind('営業時間', 'other', 2),
+      ...entriesOfKind('営業時間', 'unknown', 1),
+      ...entriesOfKind('営業時間', undefined, 4),
+    ]);
+    expect(group.kindCounts).toEqual({ place: 1, info: 3, other: 2, unknown: 5 });
+    expect(countNonPlaceQuestions(group)).toBe(5);
+    expect(group.count).toBe(11);
+  });
+
+  it('種類が違っても、同じ質問は 1 つのまとまり', () => {
+    const groups = groupNoHitChats([
+      ...entriesOfKind('営業時間', 'place', 1),
+      ...entriesOfKind('営業時間？', 'info', 1),
+    ]);
+    expect(summary(groups)).toEqual([['営業時間', 'area-a', 2]]);
+  });
+
+  it('回数はまとまりごとに数える', () => {
+    const groups = groupNoHitChats([
+      ...entriesOfKind('営業時間', 'info', 2),
+      ...entriesOfKind('トイレ', 'place', 1),
+    ]);
+    expect(groups.map((g) => [g.normalizedText, g.kindCounts])).toEqual([
+      ['営業時間', { place: 0, info: 2, other: 0, unknown: 0 }],
+      ['トイレ', { place: 1, info: 0, other: 0, unknown: 0 }],
+    ]);
+  });
+});
+
+describe('splitNoHitGroups', () => {
+  // 1 つのまとまりを、種類ごとの回数を指定して作り、閉じた枠へ移るかを返す。
+  function movesOut(counts: {
+    place?: number;
+    info?: number;
+    other?: number;
+    unknown?: number;
+  }): boolean {
+    const groups = groupNoHitChats([
+      ...entriesOfKind('営業時間', 'place', counts.place ?? 0),
+      ...entriesOfKind('営業時間', 'info', counts.info ?? 0),
+      ...entriesOfKind('営業時間', 'other', counts.other ?? 0),
+      ...entriesOfKind('営業時間', 'unknown', counts.unknown ?? 0),
+    ]);
+    const { placeGroups, nonPlaceGroups } = splitNoHitGroups(groups);
+    expect(placeGroups.length + nonPlaceGroups.length).toBe(1);
+    return nonPlaceGroups.length === 1;
+  }
+
+  it('unknown を除いて、場所以外のほうが多ければ移す', () => {
+    expect(movesOut({ info: 2, place: 1, unknown: 3 })).toBe(true);
+    expect(movesOut({ info: 1 })).toBe(true);
+    expect(movesOut({ other: 1 })).toBe(true);
+    expect(movesOut({ info: 1, unknown: 9 })).toBe(true);
+  });
+
+  it('info と other は合計して比べる', () => {
+    expect(movesOut({ info: 1, other: 1, place: 1 })).toBe(true);
+    expect(movesOut({ info: 1, other: 1, place: 2 })).toBe(false);
+  });
+
+  it('場所のほうが多ければ本体に残す', () => {
+    expect(movesOut({ place: 2, info: 1 })).toBe(false);
+    expect(movesOut({ place: 1 })).toBe(false);
+  });
+
+  it('同数は本体に残す（すべて unknown の 0 対 0 を含む）', () => {
+    expect(movesOut({ place: 1, info: 1 })).toBe(false);
+    expect(movesOut({ place: 2, info: 1, other: 1, unknown: 5 })).toBe(false);
+    expect(movesOut({ unknown: 3 })).toBe(false);
+  });
+
+  it('種類の記録が無いまとまりは本体に残す', () => {
+    const { placeGroups, nonPlaceGroups } = splitNoHitGroups(
+      groupNoHitChats(entriesOfKind('営業時間', undefined, 3)),
+    );
+    expect(placeGroups).toHaveLength(1);
+    expect(nonPlaceGroups).toEqual([]);
+  });
+
+  it('0 個なら両方とも空', () => {
+    expect(splitNoHitGroups([])).toEqual({ placeGroups: [], nonPlaceGroups: [] });
+  });
+
+  it('分けた後も、それぞれの並びは元のまま', () => {
+    const { placeGroups, nonPlaceGroups } = splitNoHitGroups(
+      groupNoHitChats([
+        ...entriesOfKind('料金', 'info', 4),
+        ...entriesOfKind('トイレ', 'place', 3),
+        ...entriesOfKind('営業時間', 'info', 2),
+        ...entriesOfKind('売店', 'place', 1),
+      ]),
+    );
+    expect(placeGroups.map((g) => g.normalizedText)).toEqual(['トイレ', '売店']);
+    expect(nonPlaceGroups.map((g) => g.normalizedText)).toEqual(['料金', '営業時間']);
+  });
+
+  // 上位で切ってから分けると、本体が上限より少なくなる。回数の多い順の先頭を場所以外にして確かめる。
+  it('分けてから上位を取ると、場所以外が上位にあっても本体は上限まで出る', () => {
+    const input: ChatLogEntry[] = [];
+    for (let i = 0; i < 5; i++) input.push(...entriesOfKind(`料金${i}番`, 'info', 3));
+    for (let i = 0; i < 21; i++) input.push(...entriesOfKind(`売店${i}番`, 'place', 1));
+    const { placeGroups, nonPlaceGroups } = splitNoHitGroups(groupNoHitChats(input));
+    const place = takeTopNoHitGroups(placeGroups);
+    const nonPlace = takeTopNoHitGroups(nonPlaceGroups);
+    expect([place.groups.length, place.restGroupCount, place.restCount]).toEqual([20, 1, 1]);
+    expect([nonPlace.groups.length, nonPlace.restGroupCount, nonPlace.restCount]).toEqual([5, 0, 0]);
   });
 });

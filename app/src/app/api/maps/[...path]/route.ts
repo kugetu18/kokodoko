@@ -14,7 +14,9 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { InvalidBlobKeyError, assertValidBlobKey, getBlobStore } from '@/lib/blob';
 import { blobToResponse } from '@/lib/blob/http';
+import { formatError } from '@/lib/chat/errors';
 import { VERSIONED_IMAGE_CACHE_CONTROL, isVersionedImageKey } from '@/lib/image/keys';
+import { logger } from '@/lib/logger';
 
 type Params = { params: Promise<{ path: string[] }> };
 
@@ -51,7 +53,7 @@ export async function GET(_request: NextRequest, { params }: Params) {
     // キャッシュの指定を付けない。
     return blobToResponse(blob, { cacheControl: VERSIONED_IMAGE_CACHE_CONTROL });
   } catch (error) {
-    console.error('[maps proxy] error:', error);
+    await logger.error({ event: 'maps.proxy_failed', error: formatError(error) });
     return NextResponse.json({ error: 'internal error' }, { status: 500 });
   }
 }

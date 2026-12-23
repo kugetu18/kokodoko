@@ -96,10 +96,19 @@ export function formatNoHitQuestion(userMessage: string | undefined | null): str
  */
 export function formatNoHitGroupMarks(counts: {
   fallbackPinCount: number;
+  // 場所以外・場所の質問と判定された回数。行には片方だけを渡す（渡さないほうの印は出さない）。
+  nonPlaceCount?: number;
+  placeCount?: number;
 }): string[] {
   const marks: string[] = [];
   if (counts.fallbackPinCount >= 1) {
     marks.push(`案内所などのピン ${formatNoHitCount(counts.fallbackPinCount)}`);
+  }
+  if (counts.nonPlaceCount !== undefined && counts.nonPlaceCount >= 1) {
+    marks.push(`場所以外と判定 ${formatNoHitCount(counts.nonPlaceCount)}`);
+  }
+  if (counts.placeCount !== undefined && counts.placeCount >= 1) {
+    marks.push(`場所と判定 ${formatNoHitCount(counts.placeCount)}`);
   }
   return marks;
 }
@@ -135,6 +144,32 @@ export function formatNoHitRest(restGroupCount: number, restCount: number): stri
   return `ほかに ${withThousandsSeparator(restGroupCount)} 個のまとまり（${formatNoHitCount(restCount)}）`;
 }
 
+/** 「場所を聞いていない質問」の閉じた枠の見出し。数は、上限で切る前のまとまりの数。 */
+export function formatNoHitNonPlaceSummary(groupCount: number): string {
+  return `場所を聞いていない質問（${withThousandsSeparator(groupCount)} 個のまとまり）`;
+}
+
+/**
+ * 本体に出すまとまりが無く、閉じた枠だけがあるときの文（読み切れているとき）。
+ * 枠のまとまりにも場所の質問はまじりうるので、「場所を聞いた質問が無い」とは言わない。
+ */
+export const NO_HIT_NO_PLACE_MESSAGE =
+  '場所を聞いたと判定された回数のほうが多いまとまりは、ありません。';
+
+/** 同じ状態で、読み切れていないときの文。読んでいない記録があるので「ありません」と言い切らない。 */
+export const NO_HIT_NO_PLACE_UNREAD_MESSAGE =
+  '記録を最後まで読めなかったため、場所を聞いたと判定された回数のほうが多いまとまりがあるかどうか分かりません。';
+
+/** 本体に、行の代わりに出す文。本体に行があるとき、または閉じた枠も無いときは null。 */
+export function decideNoHitMainMessage(
+  placeGroupCount: number,
+  nonPlaceGroupCount: number,
+  truncated: boolean,
+): string | null {
+  if (placeGroupCount > 0 || nonPlaceGroupCount < 1) return null;
+  return truncated ? NO_HIT_NO_PLACE_UNREAD_MESSAGE : NO_HIT_NO_PLACE_MESSAGE;
+}
+
 /**
  * 読んだ件数が上限に達して、続きがあるときの注意の文。
  * 数は実際に読んだ件数を使う（取得の上限の定数とずれても、画面の数字は事実のまま）。
@@ -142,7 +177,7 @@ export function formatNoHitRest(restGroupCount: number, restCount: number): stri
  */
 export function formatNoHitTruncatedNotice(truncated: boolean, readCount: number): string | null {
   if (!truncated) return null;
-  return `新しい ${withThousandsSeparator(readCount)} 件だけを数えました。回数は実際より少なく出ていることがあります。`;
+  return `新しい ${withThousandsSeparator(readCount)} 件だけを数えました。回数は実際より少なく出ていることがあります。「場所を聞いていない質問」に分けるかどうかも、実際と変わることがあります。`;
 }
 
 /** 1 件も読めないまま続きがある（読み切れなかった）ときの文。「質問はありません」と言い切らない。 */

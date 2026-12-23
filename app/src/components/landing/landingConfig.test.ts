@@ -118,7 +118,7 @@ describe('LANDING_GITHUB_URL', () => {
   });
 });
 
-// TSX は試験から読み込めないので、ページのソースの形で確かめる
+// 節ごとの置き場所や、値があるときだけ出す分岐の書き方まで見るので、ページのソースの形で確かめる
 describe('紹介ページ（page.tsx）のリンクと文言', () => {
   const page = readFileSync(join(__dirname, '..', '..', 'app', 'page.tsx'), 'utf8');
 

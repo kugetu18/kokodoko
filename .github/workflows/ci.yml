@@ -502,6 +502,299 @@ jobs:
           echo "/_next/image -> ${code}"
           test "${code}" = "404"
 
+      # どの応答にも付ける固定のセキュリティヘッダー（next.config.mjs）が、応答の作られ方によらず出ることを確かめる。
+      # 画面（/）、API（/api/health）、middleware を通らないビルド成果物のファイル（/_next/static/ 配下。実在する名前を / の本文から取る）、
+      # middleware が自分で返す応答（未ログインの /admin の 307）で見る。
+      # 値は行の全体で比べるので、同じヘッダーが 2 行出ても失敗する（2 行になると、ブラウザーがどちらを使うかを当てにできない）
+      - name: Check security headers
+        run: |
+          origin="http://localhost:8081"
+
+          # 引数: 1 = パス、2 = 期待するステータス。ヘッダーを security-headers.txt、本文を security-body.html に残す。
+          # curl 自体の失敗（時間切れ・接続失敗）は確かめられなかったことなので、ログを出して落とす
+          fetch() {
+            local curl_status=0
+            code="$(curl -sS --connect-timeout 5 --max-time 30 -o security-body.html -D security-headers.txt -w '%{http_code}' "${origin}$1")" || curl_status=$?
+            if [ "${curl_status}" -ne 0 ]; then
+              echo "could not get a response from $1 (curl exit ${curl_status})"
+              docker logs app-auth
+              exit 1
+            fi
+            echo "$1 -> ${code}"
+            test "${code}" = "$2"
+          }
+          # 引数: 1 = ヘッダー名。値を出す（無ければ空、複数あれば改行区切り）
+          header_value() { tr -d '\r' < security-headers.txt | grep -i "^$1:" | sed 's/^[^:]*:[[:space:]]*//'; }
+          # 引数: 1 = パス、2 = ヘッダー名、3 = 期待する値
+          expect_header() {
+            local actual
+            actual="$(header_value "$2")"
+            if [ "${actual}" != "$3" ]; then
+              echo "$1: $2 must be '$3', got '${actual}'"
+              exit 1
+            fi
+          }
+          # 引数: 1 = パス（直前に fetch したもの）
+          check_headers() {
+            expect_header "$1" Strict-Transport-Security 'max-age=31536000'
+            expect_header "$1" X-Content-Type-Options 'nosniff'
+            expect_header "$1" X-Frame-Options 'DENY'
+            expect_header "$1" Referrer-Policy 'strict-origin-when-cross-origin'
+            # Permissions-Policy は 1 行で、画面が使う 2 つの機能が自分のサイトに許されていること
+            local permissions feature
+            permissions="$(header_value Permissions-Policy)"
+            for feature in 'microphone=(self)' 'clipboard-write=(self)'; do
+              if [[ "${permissions}" != *"${feature}"* || "${permissions}" == *$'\n'* ]]; then
+                echo "$1: Permissions-Policy must be a single header containing ${feature}, got '${permissions}'"
+                exit 1
+              fi
+            done
+            if grep -qi '^x-powered-by:' security-headers.txt; then
+              echo "$1: X-Powered-By must not be sent"
+              exit 1
+            fi
+          }
+
+          fetch / 200
+          check_headers /
+          asset="$(grep -o 'src="/_next/static/[^"]*\.js"' security-body.html | head -n 1 | sed 's/^src="//; s/"$//')"
+          if [ -z "${asset}" ]; then
+            echo "no script file under /_next/static/ found in /"
+            exit 1
+          fi
+          fetch "${asset}" 200
+          check_headers "${asset}"
+          fetch /api/health 200
+          check_headers /api/health
+          fetch /admin 307
+          check_headers /admin
+
+      # CSP（next.config.mjs ではなく middleware が、応答ごとに作る）を確かめる。
+      # 今は実際に止める指定（Content-Security-Policy）を出している。記録だけの指定（Content-Security-Policy-Report-Only）へ
+      # 戻すときにこの確認を書き換えずに済むように、どちらの名前でも受け付け、合わせてちょうど 1 つ出ていることを求める。
+      # 画面の script は、nonce（応答ごとに変わる値）がヘッダーと一致するものだけが動く。実際に止める指定では、
+      # 一致しない script がある画面は動かなくなるので、HTML の全 <script（と、あれば <style）の nonce を照合する。
+      # ビルド時に作り置きされた HTML には応答ごとの nonce が入らないので、画面がその作りに変わった退行もここで落ちる
+      - name: Check CSP
+        run: |
+          origin="http://localhost:8081"
+
+          # 引数: 1 = パス、2 = 期待するステータス。ヘッダーを csp-headers.txt、本文を csp-body.html に残し、
+          # CSP のヘッダーの値を変数 csp に入れる
+          fetch_csp() {
+            local curl_status=0
+            code="$(curl -sS --connect-timeout 5 --max-time 30 -o csp-body.html -D csp-headers.txt -w '%{http_code}' "${origin}$1")" || curl_status=$?
+            if [ "${curl_status}" -ne 0 ]; then
+              echo "could not get a response from $1 (curl exit ${curl_status})"
+              docker logs app-auth
+              exit 1
+            fi
+            echo "$1 -> ${code}"
+            test "${code}" = "$2"
+            csp="$(tr -d '\r' < csp-headers.txt | grep -iE '^content-security-policy(-report-only)?:' | sed 's/^[^:]*:[[:space:]]*//')"
+            if [[ -z "${csp}" || "${csp}" == *$'\n'* ]]; then
+              echo "$1: expected exactly one CSP header, got '${csp}'"
+              exit 1
+            fi
+          }
+
+          # 画面を 1 つ取り、ヘッダーの nonce を変数 nonce に入れて、本文のタグの nonce と照合する
+          # 引数: 1 = パス、2 = 期待するステータス
+          check_document() {
+            fetch_csp "$1" "$2"
+            nonce="$(printf '%s' "${csp}" | grep -o "'nonce-[^']*'" | head -n 1 | sed "s/^'nonce-//; s/'\$//")"
+            if [ -z "${nonce}" ]; then
+              echo "$1: no nonce in the CSP header"
+              exit 1
+            fi
+            # タグが行をまたいでも数え漏らさないように、改行をならしてから開始タグを取り出す。
+            # <script が 1 つも無ければ照合にならないので失敗にする。<style は無くてもよい
+            local scripts styles bad
+            scripts="$(tr '\n' ' ' < csp-body.html | grep -o '<script[^>]*>' || true)"
+            styles="$(tr '\n' ' ' < csp-body.html | grep -o '<style[^>]*>' || true)"
+            if [ -z "${scripts}" ]; then
+              echo "$1: no <script> found in the body"
+              exit 1
+            fi
+            bad="$(printf '%s\n%s\n' "${scripts}" "${styles}" | grep -v '^$' | grep -vF " nonce=\"${nonce}\"" || true)"
+            if [ -n "${bad}" ]; then
+              echo "$1: tags without the nonce of the CSP header (nonce-${nonce}):"
+              printf '%s\n' "${bad}" | head -n 5
+              exit 1
+            fi
+            echo "$1: $(printf '%s\n' "${scripts}" | wc -l) script tags carry the nonce"
+          }
+
+          # 引数: 1 = パス、2 = 期待するステータス。2 回取って、どちらも照合が通り、nonce が違うことを確かめる
+          check_document_twice() {
+            check_document "$1" "$2"
+            local first="${nonce}"
+            check_document "$1" "$2"
+            if [ "${first}" = "${nonce}" ]; then
+              echo "$1: the nonce did not change between two requests"
+              exit 1
+            fi
+          }
+
+          check_document_twice / 200
+          # このコンテナは公開元 URL が本番ではないので、紹介ページの CSP は Google の送信先を許さない
+          # （アクセス解析を使う側は、後の手順で確かめる）
+          check_document / 200
+          case "${csp}" in
+            *googletagmanager* | *google-analytics*)
+              echo "/: CSP must not allow Google Analytics origins: ${csp}"
+              exit 1
+              ;;
+          esac
+          check_document_twice /privacy 200
+          check_document_twice /auth/signed-out 200
+          # /_next/ 配下（/_next/static/ を除く）の存在しないパスは、未ログインでも middleware を通って 404 の画面になる。
+          # 「ページが見つかりません」の文字は、ほかの画面の本文にも控えとして含まれるので、題で 404 の画面だと確かめる
+          check_document_twice /_next/ci-probe-nonexistent-page 404
+          grep -qF '<title>ページが見つかりません' csp-body.html
+
+          # 画面でない応答には、何も読み込ませないポリシーが付く
+          fetch_csp /api/health 200
+          case "${csp}" in
+            "default-src 'none'"*) ;;
+            *)
+              echo "/api/health: CSP must start with default-src 'none', got '${csp}'"
+              exit 1
+              ;;
+          esac
+
+      # アクセス解析（GA4）は、APP_ORIGIN と要求の Host の両方が本番のものであるときの、紹介ページ（/）だけで使う。
+      # 使う側を確かめるために、APP_ORIGIN を本番の値にしたコンテナを別に起動する（ほかの値は、認証の設定を渡したコンテナと同じダミー）。
+      # 本番には接続しない。このコンテナに、Host ヘッダーを付けて要求するだけ
+      - name: Start container with the production origin
+        run: |
+          docker run -d --name app-analytics -p 8083:8080 \
+            -e APP_ORIGIN=https://kokodoko.kugetsu.com \
+            -e ADMIN_ALLOWED_EMAILS=admin@example.com \
+            -e ADMIN_OAUTH_CLIENT_ID=ci-dummy-client-id \
+            -e ADMIN_OAUTH_CLIENT_SECRET=ci-dummy-client-secret \
+            -e ADMIN_SESSION_SECRET=ci-dummy-session-secret-0123456789abcdef \
+            kokodoko-app:ci
+
+      # アクセス解析を使う要求では、CSP が Google の送信先を許し、HTML にタグの script の指定が出る。使わない要求では、どちらも無い。
+      # 手元の開発・CI・デプロイ前の確認用の URL から本番の計測へ送らないための条件が、片方だけでは満たされないことを確かめる:
+      #   - 公開元 URL が本番でないコンテナ（app-auth）は、偽の本番の Host を付けて取っても使わない
+      #   - 公開元 URL が本番のコンテナ（app-analytics）でも、Host が本番でなければ使わない
+      # 両方が本番でも、紹介ページでない /privacy では使わない。
+      # curl でヘッダーと HTML を読むだけで script は動かさないので、Google へは何も送らない。
+      # タグの script は画面が動き始めてから足されるので、ここで分かるのは HTML に指定が出ることまで（読み込まれて動くことは見ない）
+      - name: Check analytics
+        run: |
+          production_host='Host: kokodoko.kugetsu.com'
+
+          # 起動を待つ。回数ではなく実時間（SECONDS）で 30 秒を上限にし、1 回の curl は接続 2 秒・全体 5 秒で打ち切る
+          ok=0
+          deadline=$((SECONDS + 30))
+          while [ "${SECONDS}" -lt "${deadline}" ]; do
+            if curl -fsS --connect-timeout 2 --max-time 5 -o /dev/null http://localhost:8083/api/health; then
+              ok=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "${ok}" -ne 1 ]; then
+            echo "container did not become healthy within 30 seconds"
+            docker logs app-analytics
+            exit 1
+          fi
+
+          # 引数: 1 = コンテナ名（失敗時にログを出す）、2 以降 = curl への追加の引数（最後が URL）。
+          # 200 であることを確かめ、本文を analytics-body.html に残し、CSP のヘッダーの値を変数 csp に入れる
+          fetch() {
+            local container="$1"
+            shift
+            local curl_status=0
+            code="$(curl -sS --connect-timeout 5 --max-time 30 -o analytics-body.html -D analytics-headers.txt -w '%{http_code}' "$@")" || curl_status=$?
+            if [ "${curl_status}" -ne 0 ]; then
+              echo "could not get a response from ${*: -1} (curl exit ${curl_status})"
+              docker logs "${container}"
+              exit 1
+            fi
+            echo "${container} ${*: -1} -> ${code}"
+            test "${code}" = "200"
+            csp="$(tr -d '\r' < analytics-headers.txt | grep -iE '^content-security-policy(-report-only)?:' | sed 's/^[^:]*:[[:space:]]*//')"
+            if [[ -z "${csp}" || "${csp}" == *$'\n'* ]]; then
+              echo "${*: -1}: expected exactly one CSP header, got '${csp}'"
+              exit 1
+            fi
+          }
+
+          # 引数: 1 = 何の要求か（失敗時の表示に使う）。直前に fetch した応答が、アクセス解析を使っていないこと
+          expect_disabled() {
+            case "${csp}" in
+              *google*)
+                echo "$1: CSP must not allow Google origins: ${csp}"
+                exit 1
+                ;;
+            esac
+            if grep -qE 'googletagmanager\.com|landing-analytics' analytics-body.html; then
+              echo "$1: the analytics tag must not be in the body"
+              exit 1
+            fi
+          }
+
+          # 引数: 1 = 何の要求か。直前に fetch した応答が、アクセス解析を使っていること
+          expect_enabled() {
+            # 送信先は、ディレクティブごとに確かめる（"ディレクティブ名 送信先" の組）
+            local pair directive source sources
+            for pair in \
+              'script-src https://www.googletagmanager.com' \
+              'img-src https://www.googletagmanager.com' \
+              'img-src https://*.google-analytics.com' \
+              'connect-src https://www.googletagmanager.com' \
+              'connect-src https://*.google-analytics.com' \
+              'connect-src https://*.google.com'; do
+              directive="${pair% *}"
+              source="${pair#* }"
+              sources="$(printf '%s' "${csp}" | tr ';' '\n' | sed -n "s/^ *${directive} //p")"
+              if [[ " ${sources} " != *" ${source} "* ]]; then
+                echo "$1: CSP ${directive} must allow ${source}: ${csp}"
+                exit 1
+              fi
+            done
+
+            # タグの置き場所と、起動用・タグの 2 つの script の指定が HTML にあること
+            local marker
+            for marker in 'https://www.googletagmanager.com/' 'landing-analytics-bootstrap' 'landing-analytics-tag'; do
+              if ! grep -qF "${marker}" analytics-body.html; then
+                echo "$1: the analytics tag is missing from the body: ${marker}"
+                exit 1
+              fi
+            done
+
+            # HTML の全 <script の nonce が、CSP の nonce と一致すること
+            local nonce scripts bad
+            nonce="$(printf '%s' "${csp}" | grep -o "'nonce-[^']*'" | head -n 1 | sed "s/^'nonce-//; s/'\$//")"
+            scripts="$(tr '\n' ' ' < analytics-body.html | grep -o '<script[^>]*>' || true)"
+            if [[ -z "${nonce}" || -z "${scripts}" ]]; then
+              echo "$1: no nonce in the CSP header, or no <script> in the body"
+              exit 1
+            fi
+            bad="$(printf '%s\n' "${scripts}" | grep -vF " nonce=\"${nonce}\"" || true)"
+            if [ -n "${bad}" ]; then
+              echo "$1: tags without the nonce of the CSP header (nonce-${nonce}):"
+              printf '%s\n' "${bad}" | head -n 5
+              exit 1
+            fi
+          }
+
+          fetch app-analytics -H "${production_host}" http://localhost:8083/
+          expect_enabled "/ with the production origin and Host"
+
+          fetch app-analytics http://localhost:8083/
+          expect_disabled "/ with the production origin but another Host"
+
+          fetch app-analytics -H "${production_host}" http://localhost:8083/privacy
+          expect_disabled "/privacy with the production origin and Host"
+
+          fetch app-auth -H "${production_host}" http://localhost:8081/
+          expect_disabled "/ with a spoofed production Host on another origin"
+
       # 本番のイメージ（NODE_ENV=production）に、テスト用のデータ保存（DATA_STORE=memory）を指定すると拒否されることを確かめる。
       # 設定の誤りで本番にテスト用の実装が紛れ込まないことを、コンテナの実物で確認するための手順。
       # 拒否は起動時ではなく、データ保存を最初に使うとき（来館者画面 /g/<ID> の表示）に起きるので、起動は成功し /api/health も 200 になる。
@@ -585,10 +878,11 @@ jobs:
           docker logs app || true
           docker logs app-auth || true
           docker logs app-mem || true
+          docker logs app-analytics || true
 
       - name: Remove container
         if: always()
-        run: docker rm -f app app-auth app-mem || true
+        run: docker rm -f app app-auth app-mem app-analytics || true
 
   # 来館者画面をブラウザー（Chromium）で動かす試験。ほかのジョブと並列に走る。
   # 保存先はすべてメモリ上で、AI には接続しない（試験が起動する開発サーバーの設定は app/playwright.config.ts）。

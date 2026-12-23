@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  decideNoHitMainMessage,
   decideNoHitView,
   formatDateTime,
   formatNoHitEntriesSummaryHidden,
@@ -10,11 +11,14 @@ import {
   formatNoHitEntriesSummary,
   formatNoHitEntryMarks,
   formatNoHitGroupMarks,
+  formatNoHitNonPlaceSummary,
   formatNoHitQuestion,
   formatNoHitRest,
   formatNoHitTruncatedNotice,
   NO_HIT_ENTRY_LIMIT,
   NO_HIT_NO_MESSAGE_LABEL,
+  NO_HIT_NO_PLACE_MESSAGE,
+  NO_HIT_NO_PLACE_UNREAD_MESSAGE,
   noHitAreaHref,
   resolveAreaName,
   truncateUserMessage,
@@ -179,6 +183,32 @@ describe('formatNoHitGroupMarks', () => {
 
   it('負の値は 0 回と同じに扱う', () => {
     expect(formatNoHitGroupMarks({ fallbackPinCount: -1 })).toEqual([]);
+    expect(formatNoHitGroupMarks({ fallbackPinCount: 0, nonPlaceCount: -1 })).toEqual([]);
+  });
+
+  it('場所以外と判定された回数が 1 回以上なら、回数つきで返す', () => {
+    expect(formatNoHitGroupMarks({ fallbackPinCount: 0, nonPlaceCount: 1 })).toEqual(['場所以外と判定 1 回']);
+    expect(formatNoHitGroupMarks({ fallbackPinCount: 2, nonPlaceCount: 1234 })).toEqual([
+      '案内所などのピン 2 回',
+      '場所以外と判定 1,234 回',
+    ]);
+  });
+
+  it('境界: 場所以外が 0 回の印は出さない', () => {
+    expect(formatNoHitGroupMarks({ fallbackPinCount: 0, nonPlaceCount: 0 })).toEqual([]);
+  });
+
+  it('場所と判定された回数が 1 回以上なら、回数つきで返す', () => {
+    expect(formatNoHitGroupMarks({ fallbackPinCount: 0, placeCount: 1 })).toEqual(['場所と判定 1 回']);
+    expect(formatNoHitGroupMarks({ fallbackPinCount: 2, placeCount: 1234 })).toEqual([
+      '案内所などのピン 2 回',
+      '場所と判定 1,234 回',
+    ]);
+  });
+
+  it('境界: 場所が 0 回（負の値を含む）の印は出さない', () => {
+    expect(formatNoHitGroupMarks({ fallbackPinCount: 0, placeCount: 0 })).toEqual([]);
+    expect(formatNoHitGroupMarks({ fallbackPinCount: 0, placeCount: -1 })).toEqual([]);
   });
 });
 
@@ -230,10 +260,39 @@ describe('formatNoHitRest', () => {
   });
 });
 
+describe('formatNoHitNonPlaceSummary', () => {
+  it('閉じた枠の見出しに、まとまりの数を入れる', () => {
+    expect(formatNoHitNonPlaceSummary(3)).toBe('場所を聞いていない質問（3 個のまとまり）');
+    expect(formatNoHitNonPlaceSummary(1234)).toBe('場所を聞いていない質問（1,234 個のまとまり）');
+  });
+});
+
+describe('decideNoHitMainMessage', () => {
+  it('本体が 0 個で枠だけあり、読み切れていれば、多いまとまりが無いと出す', () => {
+    expect(decideNoHitMainMessage(0, 1, false)).toBe(NO_HIT_NO_PLACE_MESSAGE);
+    expect(NO_HIT_NO_PLACE_MESSAGE).toBe('場所を聞いたと判定された回数のほうが多いまとまりは、ありません。');
+  });
+
+  it('読み切れていなければ、「ありません」と言い切らない', () => {
+    expect(decideNoHitMainMessage(0, 1, true)).toBe(NO_HIT_NO_PLACE_UNREAD_MESSAGE);
+    expect(NO_HIT_NO_PLACE_UNREAD_MESSAGE).toContain('分かりません');
+    expect(NO_HIT_NO_PLACE_UNREAD_MESSAGE).not.toContain('ありません');
+  });
+
+  it.each([false, true])('本体に行があれば null（truncated: %s）', (truncated) => {
+    expect(decideNoHitMainMessage(1, 0, truncated)).toBeNull();
+    expect(decideNoHitMainMessage(1, 3, truncated)).toBeNull();
+  });
+
+  it.each([false, true])('両方 0 個なら null（0 件などの文は別に出す。truncated: %s）', (truncated) => {
+    expect(decideNoHitMainMessage(0, 0, truncated)).toBeNull();
+  });
+});
+
 describe('formatNoHitTruncatedNotice', () => {
   it('上限に当たったときは、読んだ件数を入れた注意の文を返す', () => {
     expect(formatNoHitTruncatedNotice(true, 2000)).toBe(
-      '新しい 2,000 件だけを数えました。回数は実際より少なく出ていることがあります。',
+      '新しい 2,000 件だけを数えました。回数は実際より少なく出ていることがあります。「場所を聞いていない質問」に分けるかどうかも、実際と変わることがあります。',
     );
   });
 

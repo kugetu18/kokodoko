@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureLogs } from '@/lib/auth/testing';
 import { __setBlobStoreForTest } from '@/lib/blob';
 import { createMemoryBlobStore } from '@/lib/blob/memory';
 import { __setRepositoriesForTest } from '@/lib/data';
@@ -51,9 +52,10 @@ function del(spotId: string) {
 const revisionOf = async (repos: ReturnType<typeof createMemoryRepositories>, areaId: string) =>
   (await repos.areas.get(areaId))?.spotsRevision;
 
+let logs: ReturnType<typeof captureLogs>;
+
 beforeEach(() => {
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  logs = captureLogs();
 });
 
 afterEach(() => {
@@ -232,7 +234,9 @@ describe('PATCH /api/spots/[spotId]', () => {
       setup({ spots: [spot('s1', 'ghost-area')] });
       const res = await patch('s1', { name: 'x' });
       expect(res.status).toBe(200);
-      expect(console.warn).toHaveBeenCalled();
+      expect(logs).toEqual([
+        expect.objectContaining({ severity: 'WARNING', event: 'area.revision_increment_failed', areaId: 'ghost-area' }),
+      ]);
     });
   });
 
@@ -242,6 +246,9 @@ describe('PATCH /api/spots/[spotId]', () => {
     const res = await patch('s1', { name: 'x' });
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ success: false, error: 'failed to update spot' });
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'spots.update_failed', error: expect.objectContaining({ message: 'boom' }) }),
+    ]);
   });
 });
 
@@ -379,9 +386,23 @@ describe('DELETE /api/spots/[spotId]', () => {
     vi.spyOn(blobs, 'delete').mockRejectedValueOnce(new Error('boom'));
     const res = await del('s1');
     expect(res.status).toBe(200);
-    expect(console.warn).toHaveBeenCalled();
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'spots.image_delete_failed', error: 'boom' }),
+    ]);
     expect(await repos.spots.get('s1')).toBeNull();
     expect(await revisionOf(repos, 'a1')).toBe(1);
+  });
+
+  it('画像の削除の失敗が Error でなくても、内容を残して成功にする', async () => {
+    const blobs = createMemoryBlobStore({
+      'spots/s1.png': { body: 'img', contentType: 'image/png' },
+    });
+    setup({ areas: [area('a1')], spots: [spot('s1', 'a1', { imagePath: 'spots/s1.png' })] }, blobs);
+    vi.spyOn(blobs, 'delete').mockRejectedValueOnce('raw failure');
+    expect((await del('s1')).status).toBe(200);
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'spots.image_delete_failed', error: 'raw failure' }),
+    ]);
   });
 
   it('スポットの削除に失敗したら 500（画像は消さない）', async () => {
@@ -396,5 +417,8 @@ describe('DELETE /api/spots/[spotId]', () => {
     const res = await del('s1');
     expect(res.status).toBe(500);
     expect(blobs.keys()).toEqual(['spots/s1.png']);
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'spots.delete_failed', error: expect.objectContaining({ message: 'boom' }) }),
+    ]);
   });
 });

@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureLogs } from '@/lib/auth/testing';
 import { __setBlobStoreForTest } from '@/lib/blob';
 import { createMemoryBlobStore, type MemoryBlobSeed } from '@/lib/blob/memory';
 import { __setRepositoriesForTest } from '@/lib/data';
@@ -102,13 +103,14 @@ function nextLockCall(): Promise<void> {
   });
 }
 
+let logs: ReturnType<typeof captureLogs>;
+
 beforeEach(() => {
   vi.mocked(withImageTargetLock).mockImplementation((...args) => {
     lockCallSignals.shift()?.();
     return realWithImageTargetLock(...args);
   });
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  logs = captureLogs();
 });
 
 afterEach(() => {
@@ -193,6 +195,19 @@ describe('POST /api/spots/[spotId]/image', () => {
     expect(blobs.keys()).toEqual([]);
     expect(update).not.toHaveBeenCalled();
     expect(convertImage).not.toHaveBeenCalled();
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'spots.image_invalid_body', error: expect.any(String) }),
+    ]);
+  });
+
+  it('本文の読み取りの失敗が Error でなくても、内容を残して 400 にする', async () => {
+    setup([spot('s1')]);
+    const request = new NextRequest('http://localhost/api/spots/s1/image', { method: 'POST', body: new FormData() });
+    vi.spyOn(request, 'formData').mockRejectedValueOnce('raw failure');
+    expect((await POST(request, params('s1'))).status).toBe(400);
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'spots.image_invalid_body', error: 'raw failure' }),
+    ]);
   });
 
   it('file がなければ 400', async () => {
@@ -294,7 +309,9 @@ describe('POST /api/spots/[spotId]/image', () => {
     expect(await res.json()).toEqual({ success: false, error: IMAGE_CONVERSION_FAILED_MESSAGE });
     expect(blobs.keys()).toEqual(['spots/s1.png']);
     expect((await repos.spots.get('s1'))?.imagePath).toBe('spots/s1.png');
-    expect(console.error).toHaveBeenCalled();
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'image.conversion_failed', source: 'spots:[id]:image:POST' }),
+    ]);
   });
 
   it('保存時に image/webp と、版つきのキー用のキャッシュの指定を付ける', async () => {
@@ -360,7 +377,9 @@ describe('POST /api/spots/[spotId]/image', () => {
     vi.spyOn(blobs, 'delete').mockRejectedValueOnce(new Error('boom'));
     const res = await upload('s1', await png());
     expect(res.status).toBe(200);
-    expect(console.warn).toHaveBeenCalled();
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'image.delete_failed', source: 'spots:[id]:image:POST', error: 'boom' }),
+    ]);
     expect(isVersionedImageKey((await repos.spots.get('s1'))!.imagePath!)).toBe(true);
   });
 
@@ -370,6 +389,9 @@ describe('POST /api/spots/[spotId]/image', () => {
     const res = await upload('s1', await png());
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ success: false, error: 'failed to upload spot image' });
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'spots.image_upload_failed', error: expect.objectContaining({ message: 'boom' }) }),
+    ]);
     expect((await repos.spots.get('s1'))?.imagePath).toBeUndefined();
   });
 
@@ -382,6 +404,9 @@ describe('POST /api/spots/[spotId]/image', () => {
     const res = await upload('s1', await png());
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ success: false, error: 'failed to upload spot image' });
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'spots.image_upload_failed', error: expect.objectContaining({ message: 'db down' }) }),
+    ]);
     expect(blobs.keys()).toEqual(['spots/s1.png']);
     expect((await repos.spots.get('s1'))?.imagePath).toBe('spots/s1.png');
   });
@@ -401,6 +426,9 @@ describe('POST /api/spots/[spotId]/image', () => {
     vi.mocked(withImageTargetLock).mockRejectedValueOnce(new SerialQueueTimeoutError('image-target:spot-image:s1'));
     const res = await upload('s1', await png());
     expect(res.status).toBe(503);
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'spots.image_busy', source: 'spots:[id]:image:POST', error: expect.any(String) }),
+    ]);
     expect(await res.json()).toEqual({ success: false, error: IMAGE_BUSY_MESSAGE });
     expect(blobs.keys()).toEqual([]);
     expect((await repos.spots.get('s1'))?.imagePath).toBeUndefined();
@@ -532,7 +560,9 @@ describe('DELETE /api/spots/[spotId]/image', () => {
     const res = await remove('s1');
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ success: false, error: 'failed to delete spot image' });
-    expect(console.error).toHaveBeenCalled();
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'spots.image_remove_failed', error: expect.objectContaining({ message: 'db down' }) }),
+    ]);
     expect(blobs.keys()).toEqual(['spots/s1.png']);
     expect((await repos.spots.get('s1'))?.imagePath).toBe('spots/s1.png');
   });
@@ -544,7 +574,9 @@ describe('DELETE /api/spots/[spotId]/image', () => {
     vi.spyOn(blobs, 'delete').mockRejectedValueOnce(new Error('boom'));
     const res = await remove('s1');
     expect(res.status).toBe(200);
-    expect(console.warn).toHaveBeenCalled();
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'image.delete_failed', source: 'spots:[id]:image:DELETE', error: 'boom' }),
+    ]);
     expect((await repos.spots.get('s1'))?.imagePath).toBeUndefined();
   });
 
@@ -563,6 +595,9 @@ describe('DELETE /api/spots/[spotId]/image', () => {
     vi.mocked(withImageTargetLock).mockRejectedValueOnce(new SerialQueueTimeoutError('image-target:spot-image:s1'));
     const res = await remove('s1');
     expect(res.status).toBe(503);
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'spots.image_busy', source: 'spots:[id]:image:DELETE', error: expect.any(String) }),
+    ]);
     expect(await res.json()).toEqual({ success: false, error: IMAGE_BUSY_MESSAGE });
     expect(blobs.keys()).toEqual(['spots/s1.png']);
     expect((await repos.spots.get('s1'))?.imagePath).toBe('spots/s1.png');

@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureLogs } from '@/lib/auth/testing';
 import { __setBlobStoreForTest } from '@/lib/blob';
 import { createMemoryBlobStore } from '@/lib/blob/memory';
 import { __setRepositoriesForTest } from '@/lib/data';
@@ -59,9 +60,10 @@ function del(areaId: string) {
   return DELETE(request, params(areaId));
 }
 
+let logs: ReturnType<typeof captureLogs>;
+
 beforeEach(() => {
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  logs = captureLogs();
 });
 
 afterEach(() => {
@@ -265,7 +267,9 @@ describe('PATCH /api/areas/[areaId] の入力の検査', () => {
     const text = await res.text();
     expect(text).not.toContain('secret-project');
     expect(JSON.parse(text)).toEqual({ success: false, error: 'failed to update area' });
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('PATCH'), internal);
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'areas.update_failed', error: expect.objectContaining({ message: internal.message }) }),
+    ]);
   });
 });
 
@@ -327,7 +331,9 @@ describe('DELETE /api/areas/[areaId]', () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ success: true });
-    expect(console.warn).toHaveBeenCalled();
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'areas.map_delete_failed', error: 'boom' }),
+    ]);
     expect(await repos.areas.get('a1')).toBeNull();
     expect(await repos.spots.list()).toEqual([]);
     expect(await repos.anchorPoints.list()).toEqual([]);
@@ -339,5 +345,28 @@ describe('DELETE /api/areas/[areaId]', () => {
     const res = await del('a1');
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ success: false, error: 'failed to delete area' });
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'areas.delete_failed', error: expect.objectContaining({ message: 'batch failed' }) }),
+    ]);
+  });
+
+  it('マップ画像の削除の失敗が Error でなくても、内容を残して続行する', async () => {
+    const blobs = createMemoryBlobStore({ 'areas/a1.png': { body: 'img', contentType: 'image/png' } });
+    setup({ areas: [area('a1', { mapImagePath: 'areas/a1.png' })] }, blobs);
+    vi.spyOn(blobs, 'delete').mockRejectedValueOnce('raw failure');
+    expect((await del('a1')).status).toBe(200);
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'areas.map_delete_failed', error: 'raw failure' }),
+    ]);
+  });
+
+  it('取得の失敗は 500 で、ログに残す', async () => {
+    const { repos } = setup({ areas: [area('a1')] });
+    vi.spyOn(repos.areas, 'get').mockRejectedValueOnce(new Error('read failed'));
+    const res = await GET(new NextRequest('http://localhost/api/areas/a1'), params('a1'));
+    expect(res.status).toBe(500);
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'areas.read_failed', error: expect.objectContaining({ message: 'read failed' }) }),
+    ]);
   });
 });

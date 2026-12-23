@@ -13,6 +13,7 @@
  * `__set...ForTest` で偽実装に差し替える。
  */
 import { getRepositories } from '@/lib/data';
+import { logger } from '@/lib/logger';
 import { getKnowledgeSearch } from '@/lib/search';
 import type { KnowledgeDoc } from '@/lib/types';
 
@@ -20,7 +21,7 @@ import type { KnowledgeDoc } from '@/lib/types';
  * pending のドキュメントを照合し、反映済みのものを synced に昇格させた一覧を返す（並び順は変えない）。
  * pending が 1 件も無ければ、索引側には問い合わせずにそのまま返す。
  *
- * @param logLabel warn ログの接頭辞（呼び出し元の識別用。例: 'knowledge:GET'）
+ * @param logLabel warn ログの source に出す、呼び出し元の識別用の名前（例: 'knowledge:GET'）
  */
 export async function syncPendingKnowledgeDocs(
   docs: KnowledgeDoc[],
@@ -34,7 +35,11 @@ export async function syncPendingKnowledgeDocs(
     indexed = await getKnowledgeSearch().findIndexed(pendings.map((d) => ({ key: d.gcsPath })));
   } catch (e) {
     // 確認に失敗してもメインの一覧（Repository の値）は返す
-    console.warn(`[${logLabel}] ナレッジの反映状況の確認に失敗:`, e);
+    await logger.warn({
+      event: 'knowledge.sync_check_failed',
+      source: logLabel,
+      error: e instanceof Error ? e.message : String(e),
+    });
     return docs;
   }
 

@@ -7,7 +7,9 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getBlobStore } from '@/lib/blob';
+import { formatError } from '@/lib/chat/errors';
 import { getRepositories, type SpotPatch } from '@/lib/data';
+import { logger } from '@/lib/logger';
 import { normalizeSpotUrl } from '@/lib/types';
 import { incrementSpotsRevision } from '@/lib/areaRevision';
 import {
@@ -86,7 +88,7 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     await incrementSpotsRevision(updated.areaId);
     return NextResponse.json({ success: true, spot: updated });
   } catch (error) {
-    console.error('[spots:[id]:PATCH] error:', error);
+    await logger.error({ event: 'spots.update_failed', error: formatError(error) });
     return NextResponse.json({ success: false, error: 'failed to update spot' }, { status: 500 });
   }
 }
@@ -108,13 +110,16 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
       try {
         await getBlobStore().delete(imagePath);
       } catch (err) {
-        console.warn('[spots:[id]:DELETE] failed to delete image object:', err);
+        await logger.warn({
+          event: 'spots.image_delete_failed',
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
     await incrementSpotsRevision(areaId);
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error('[spots:[id]:DELETE] error:', error);
+    await logger.error({ event: 'spots.delete_failed', error: formatError(error) });
     return NextResponse.json({ success: false, error: 'failed to delete spot' }, { status: 500 });
   }
 }

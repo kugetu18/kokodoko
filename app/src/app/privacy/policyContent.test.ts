@@ -28,6 +28,7 @@ describe('プライバシーポリシーの本文', () => {
       'external-ai',
       'voice-input',
       'cookies',
+      'analytics',
       'rate-limit',
       'access-log',
       'retention',
@@ -75,11 +76,91 @@ describe('プライバシーポリシーの本文', () => {
     expect(text).toContain('ランダムに作った番号だけ');
     expect(text).toContain('HttpOnly');
     expect(text).toContain('日本時間のその日の終わり（次の 0 時）まで');
-    // 消しても受け付けなくても質問できる。ほかの保存の仕組みや解析・広告は無い
+    // 消しても受け付けなくても質問できる。ほかの保存の仕組みは無く、来館者の画面と管理画面には解析・広告を入れない
     expect(text).toContain('質問はできます');
     expect(text).toContain('はじめて質問したときと同じ扱い');
     expect(text).toContain('localStorage など、ほかに端末へ情報を保存する仕組みは使っていません');
-    expect(text).toContain('アクセス解析や広告のための仕組みも入れていません');
+    expect(text).toContain('来館者の画面と管理画面には、アクセス解析や広告のための仕組みを入れていません');
+    // 紹介ページの解析の Cookie は別の節へ案内する。案内に書く見出しは、実際の節の見出しと一致させる
+    expect(text).toContain(`「${section('analytics').title}」の項目をご覧ください`);
+  });
+
+  // 冒頭の説明の対象に、紹介ページを見るだけの人も含める
+  it('冒頭の説明は、紹介ページをご覧の方も対象にする', () => {
+    expect(POLICY_INTRO).toContain('紹介ページをご覧の方、来館者の方と管理者の方の情報');
+  });
+
+  // アクセス解析を使う範囲を取り違えて読まれないよう、使うページと使わないページの両方を固定する
+  it('アクセス解析は紹介ページだけで使い、来館者の画面・管理画面・ポリシーのページでは使わないと述べる', () => {
+    const { title, paragraphs } = section('analytics');
+    const text = paragraphs.join('');
+    expect(title).toBe('アクセス解析と外部への送信（Google アナリティクス）');
+    expect(paragraphs).toHaveLength(7);
+    expect(text).toContain('紹介ページ（トップページ）では');
+    expect(text).toContain('来館者の画面、管理画面、このプライバシーポリシーのページでは使っていません。');
+  });
+
+  // 外部へ送る相手と中身、送らないもの
+  it('アクセス解析の送信先と送られる情報を述べ、質問の内容は送らないと述べる', () => {
+    const text = section('analytics').paragraphs.join('');
+    expect(text).toContain('Google（Google LLC とその関係会社）へ');
+    for (const word of ['開いたページの URL と題', '直前に見ていたページの URL', '開いた日時', 'ページを見ていた時間', 'Cookie の番号、IP アドレスです']) {
+      expect(text).toContain(word);
+    }
+    expect(text).toContain('IP アドレスそのものは、使った後に破棄されます');
+    expect(text).toContain('来館者の画面で送った質問の内容は、Google アナリティクスには送りません。');
+  });
+
+  // 何のために使うかと、広告には使わないこと
+  it('アクセス解析の利用目的と、広告のための機能を使わないことを述べる', () => {
+    const text = section('analytics').paragraphs.join('');
+    expect(text).toContain('ページを改善するために');
+    expect(text).toContain('集計された結果を、紹介ページの改善のために使います');
+    expect(text).toContain('広告のための機能（Google シグナルと、広告のパーソナライズ）は使わない設定にしています');
+  });
+
+  // 端末に付く Cookie と、Google 側にデータが残る期間
+  it('アクセス解析の Cookie の数・名前・有効期限と、データの保持期間を述べる', () => {
+    const text = section('analytics').paragraphs.join('');
+    expect(text).toContain('Cookie（ブラウザーに保存される小さな情報）を 2 つ使います');
+    expect(text).toContain('名前は「_ga」と、「_ga_」で始まるものです');
+    expect(text).toContain('最長 2 年');
+    expect(text).toContain('アプリは、この Cookie を読み取らず、ログにも書き出しません');
+    expect(text).toContain('2 か月の保持期間を過ぎると');
+  });
+
+  // 運営者の側で分かることと、利用者の側でできること。保持期間の話の直後、止める方法の前に置く
+  it('アクセス解析の情報は運営者の側で見分けられないことと、Cookie を消した場合の扱いを述べる', () => {
+    const { paragraphs } = section('analytics');
+    const at = paragraphs.findIndex((p) => p.includes('どの方のものかを見分けられません'));
+    expect(at).toBeGreaterThan(0);
+    expect(paragraphs[at]).toContain('運営者の側では、どの方のものかを見分けられません');
+    expect(paragraphs[at]).toContain('ブラウザーの Cookie を消すと、それまでの情報と結び付かなくなり');
+    expect(paragraphs[at - 1]).toContain('2 か月の保持期間を過ぎると');
+    expect(paragraphs[at + 1]).toContain('計測を止めたいときは');
+    // 削除の依頼に応えられないとまでは言い切らない（問い合わせ先で受け付ける削除の方針と食い違わせない）
+    expect(allText).not.toMatch(/応えられ|お応えでき/);
+  });
+
+  // 利用者が計測を止める手段と、Cookie の設定だけでは足りないことがある点
+  it('アクセス解析を止める方法（オプトアウト アドオン）を述べる', () => {
+    const text = section('analytics').paragraphs.join('');
+    expect(text).toContain('「Google アナリティクス オプトアウト アドオン」');
+    expect(text).toContain('それだけでは送信が止まらないことがあります');
+  });
+
+  // リンクの表示文字と行き先の組
+  it('アクセス解析の節に、Google の説明とオプトアウト アドオンへのリンクを置く', () => {
+    expect(section('analytics').links).toEqual([
+      {
+        label: 'Google のサービスを使用するサイトやアプリから収集した情報の Google による使用',
+        href: 'https://policies.google.com/technologies/partner-sites?hl=ja',
+      },
+      {
+        label: 'Google アナリティクス オプトアウト アドオン',
+        href: 'https://tools.google.com/dlpage/gaoptout?hl=ja',
+      },
+    ]);
   });
 
   it('回数制限は Cookie の番号ごとで、IP アドレスでは数えず、データベースへの記録と自動削除を述べる', () => {
@@ -101,9 +182,22 @@ describe('プライバシーポリシーの本文', () => {
     expect(text).toContain('最近の質問 10 件');
     expect(text).toContain('過去 7 日の場所が出なかった質問');
     expect(text).toContain('新しい 2,000 件までを数えます');
-    // 数える対象と、開いて見られる範囲を分けて書く
-    expect(text).toContain('上位 20 個について、それぞれ新しい 20 件まで');
+    // 数える対象と、開いて見られる範囲を分けて書く。上位 20 個は、場所を聞いていない質問と、それ以外で別々に数える
+    expect(text).toContain('「場所を聞いていない質問」とそれ以外に分け');
+    expect(text).toContain('それぞれ回数の多い上位 20 個（合わせて最大 40 個）について、まとまりごとに新しい 20 件まで');
     expect(text).toContain('過去 7 日のエラーになった質問 10 件');
+  });
+
+  it('質問の文と一緒にログに残るものに、AI が判定した質問の種類を含める', () => {
+    const text = section('questions').paragraphs.join('');
+    // ログには質問の文のほかに判定の結果も書かれるので、残るものの並びに入っていることを確かめる
+    expect(text).toMatch(/質問の文のほか、[^。]*AI が判定した質問の種類（場所や個々の施設についての質問かどうかの区分）[^。]*、同じログに残ります/);
+  });
+
+  it('質問の文と一緒にログに残るものに、確かめられない時間や料金の件数と種類を含める', () => {
+    const text = section('questions').paragraphs.join('');
+    // 答えを返す前の確認で見つかった値は、件数と種類がログに書かれるので、残るものの並びに入っていることを確かめる
+    expect(text).toMatch(/質問の文のほか、[^。]*登録された情報で確かめられない時間や料金が回答に含まれていたときはその件数と種類[^。]*、同じログに残ります/);
   });
 
   it('サービス全体の 1 日の上限と、チャットの休止を述べる', () => {
@@ -171,8 +265,12 @@ describe('プライバシーポリシーの本文', () => {
     expect(section('caution').paragraphs.join('')).toContain('個人情報');
   });
 
-  it('問い合わせの節だけがリンクを出す', () => {
+  it('問い合わせ先のリンクは問い合わせの節だけが出す', () => {
     expect(POLICY_SECTIONS.filter((s) => s.showContactLink).map((s) => s.id)).toEqual(['contact']);
+    // 節ごとの外部リンクは解析の節にだけ置き、問い合わせ先をそこへ紛れ込ませない
+    const linked = POLICY_SECTIONS.filter((s) => s.links);
+    expect(linked.map((s) => s.id)).toEqual(['analytics']);
+    expect(linked.flatMap((s) => s.links ?? []).map((l) => l.href)).not.toContain(CONTACT_URL);
   });
 
   it('問い合わせの節は、Issue が誰でも読めることと、個人情報を書かないことを案内する', () => {
@@ -200,7 +298,7 @@ describe('プライバシーポリシーの本文', () => {
   });
 });
 
-// TSX は試験から読み込めないので、ページのソースの形で確かめる
+// リンクの属性の書き方や値の読み元まで固定したいので、ページのソースの形で確かめる
 describe('プライバシーポリシーのページ（page.tsx）', () => {
   const page = readFileSync(join(__dirname, 'page.tsx'), 'utf8');
 
@@ -221,6 +319,54 @@ describe('プライバシーポリシーのページ（page.tsx）', () => {
   it('運営者が決める値は operatorInfo.ts からだけ読む（ページにも本文にも直書きしない）', () => {
     expect(page).not.toContain('github.com');
     expect(readFileSync(join(__dirname, 'policyContent.ts'), 'utf8')).not.toContain('github.com/');
+  });
+
+  // ビルド時に作り置きした HTML には、応答ごとに変わる CSP の nonce を埋め込めず、script が動かなくなる。
+  // 行の先頭から比べて、コメントに書いただけのものを数えない
+  it('要求のたびに描画する（force-dynamic）', () => {
+    expect(page).toMatch(/^export const dynamic = 'force-dynamic';$/m);
+  });
+
+  // CSP はページごとに違い、画面内だけの切り替えでは前のページのものが残るので、ページ全体を読み込み直す素の a にする
+  it('トップへの導線は上下とも素の a で、next/link を使わない', () => {
+    expect(page).not.toMatch(/from ['"]next\/link['"]/);
+    expect(page).not.toContain('<Link');
+    expect(page.match(/<a href="\/"/g)).toHaveLength(2);
+  });
+});
+
+// 節のリンクは、実際に描いた HTML で確かめる
+describe('プライバシーポリシーの画面のリンク', () => {
+  const html = renderToStaticMarkup(createElement(PrivacyPage));
+  // 指定した節の section 要素の中身だけを取り出す
+  const sectionHtml = (id: string) => {
+    const inner = html.match(new RegExp(`<section id="${id}"[^>]*>(.*?)</section>`))?.[1];
+    if (inner === undefined) throw new Error(`section not rendered: ${id}`);
+    return inner;
+  };
+
+  // 新しいタブで開く属性と、段落より後ろに並ぶことをまとめて固定する
+  it('アクセス解析の節は、段落の後に 2 つのリンクを新しいタブで開く形で描く', () => {
+    const { paragraphs, links = [] } = section('analytics');
+    const expected = links
+      .map(
+        (link) =>
+          `<p><a href="${link.href}" target="_blank" rel="noopener noreferrer" class="inline-block text-blue-600 hover:underline">${link.label}（新しいタブで開きます）</a></p>`,
+      )
+      .join('');
+    expect(links).toHaveLength(2);
+    expect(sectionHtml('analytics').endsWith(`${paragraphs[paragraphs.length - 1]}</p>${expected}`)).toBe(true);
+  });
+
+  // リンクを持たない節には何も足さない。外部リンクは、解析の 2 つと問い合わせの 1 つだけ
+  it('リンクを持たない節にはリンクを出さず、問い合わせ先のリンクは contact の節に 1 つだけ出る', () => {
+    const plain = POLICY_SECTIONS.filter((s) => !s.links && !s.showContactLink);
+    expect(plain.length).toBeGreaterThan(0);
+    expect(plain.filter((s) => sectionHtml(s.id).includes('<a ')).map((s) => s.id)).toEqual([]);
+    // 属性は節の中で確かめる（ページのソースの文字列は、節のリンクと共通なので区別できない）
+    expect(sectionHtml('contact')).toContain(`<a href="${CONTACT_URL}" target="_blank" rel="noopener noreferrer"`);
+    expect(html.split(`href="${CONTACT_URL}"`)).toHaveLength(2);
+    expect(html.match(/target="_blank"/g)).toHaveLength(3);
   });
 });
 

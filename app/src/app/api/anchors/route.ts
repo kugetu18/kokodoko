@@ -6,8 +6,10 @@
  */
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import { formatError } from '@/lib/chat/errors';
 import { getRepositories } from '@/lib/data';
 import { generateId } from '@/lib/id';
+import { logger } from '@/lib/logger';
 import type { AnchorPoint } from '@/lib/types';
 import {
   AREA_NOT_FOUND_MESSAGE,
@@ -26,7 +28,7 @@ export async function GET(request: NextRequest) {
     const anchors = await getRepositories().anchorPoints.list(areaId ? { areaId } : undefined);
     return NextResponse.json({ success: true, anchors });
   } catch (error) {
-    console.error('[anchors:GET] error:', error);
+    await logger.error({ event: 'anchors.list_failed', error: formatError(error) });
     return NextResponse.json({ success: false, error: 'failed to list anchors' }, { status: 500 });
   }
 }
@@ -64,7 +66,7 @@ export async function POST(request: NextRequest) {
     await anchorPoints.save(anchor);
     return NextResponse.json({ success: true, anchor });
   } catch (error) {
-    console.error('[anchors:POST] error:', error);
+    await logger.error({ event: 'anchors.create_failed', error: formatError(error) });
     return NextResponse.json({ success: false, error: 'failed to create anchor' }, { status: 500 });
   }
 }

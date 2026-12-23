@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureLogs } from '@/lib/auth/testing';
 import { __setRepositoriesForTest } from '@/lib/data';
 import { createMemoryRepositories } from '@/lib/data/memory';
 import type { AnchorPoint } from '@/lib/types';
@@ -23,6 +24,8 @@ function del(anchorId: string) {
 
 let repos: ReturnType<typeof createMemoryRepositories>;
 
+let logs: ReturnType<typeof captureLogs>;
+
 beforeEach(() => {
   // 試験ごとにアンカー q1・q2 を持つメモリの保存先を使う。
   repos = createMemoryRepositories({
@@ -30,7 +33,7 @@ beforeEach(() => {
     anchorPoints: [anchor('q1'), anchor('q2')],
   });
   __setRepositoriesForTest(repos);
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  logs = captureLogs();
 });
 
 afterEach(() => {
@@ -74,5 +77,8 @@ describe('DELETE /api/anchors/[anchorId]', () => {
     const text = await res.text();
     expect(text).not.toContain('secret-project');
     expect(JSON.parse(text)).toEqual({ success: false, error: 'failed to delete anchor' });
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'ERROR', event: 'anchors.delete_failed', error: expect.objectContaining({ message: INTERNAL }) }),
+    ]);
   });
 });

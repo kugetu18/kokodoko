@@ -13,7 +13,9 @@ import {
   readJsonObject,
 } from '@/lib/adminInput';
 import { getBlobStore } from '@/lib/blob';
+import { formatError } from '@/lib/chat/errors';
 import { getRepositories } from '@/lib/data';
+import { logger } from '@/lib/logger';
 import type { SpotLabelDomain } from '@/lib/types';
 
 type Params = { params: Promise<{ areaId: string }> };
@@ -32,7 +34,7 @@ export async function GET(_request: NextRequest, { params }: Params) {
     if (!area) return notFound();
     return NextResponse.json({ success: true, area });
   } catch (error) {
-    console.error('[areas:[id]:GET] error:', error);
+    await logger.error({ event: 'areas.read_failed', error: formatError(error) });
     return NextResponse.json({ success: false, error: 'failed to get area' }, { status: 500 });
   }
 }
@@ -117,7 +119,7 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     return NextResponse.json({ success: true, area: updated });
   } catch (error) {
     // 保存先の例外の文言（プロジェクトのパスなど）は応答に出さず、ログにだけ出す
-    console.error('[areas:[id]:PATCH] error:', error);
+    await logger.error({ event: 'areas.update_failed', error: formatError(error) });
     return NextResponse.json({ success: false, error: 'failed to update area' }, { status: 500 });
   }
 }
@@ -151,7 +153,10 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
       try {
         await getBlobStore().delete(area.mapImagePath);
       } catch (err) {
-        console.warn('[areas:DELETE] failed to delete map image:', err);
+        await logger.warn({
+          event: 'areas.map_delete_failed',
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
 
@@ -160,7 +165,7 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
 
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error('[areas:[id]:DELETE] error:', error);
+    await logger.error({ event: 'areas.delete_failed', error: formatError(error) });
     return NextResponse.json({ success: false, error: 'failed to delete area' }, { status: 500 });
   }
 }

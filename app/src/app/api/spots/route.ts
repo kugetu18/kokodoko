@@ -6,8 +6,10 @@
  */
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import { formatError } from '@/lib/chat/errors';
 import { getRepositories } from '@/lib/data';
 import { generateId } from '@/lib/id';
+import { logger } from '@/lib/logger';
 import { normalizeSpotUrl, type Spot } from '@/lib/types';
 import { incrementSpotsRevision } from '@/lib/areaRevision';
 import {
@@ -30,7 +32,7 @@ export async function GET(request: NextRequest) {
     const spots = await getRepositories().spots.list(areaId ? { areaId } : undefined);
     return NextResponse.json({ success: true, spots });
   } catch (error) {
-    console.error('[spots:GET] error:', error);
+    await logger.error({ event: 'spots.list_failed', error: formatError(error) });
     return NextResponse.json({ success: false, error: 'failed to list spots' }, { status: 500 });
   }
 }
@@ -94,7 +96,7 @@ export async function POST(request: NextRequest) {
     await incrementSpotsRevision(spot.areaId);
     return NextResponse.json({ success: true, spot });
   } catch (error) {
-    console.error('[spots:POST] error:', error);
+    await logger.error({ event: 'spots.create_failed', error: formatError(error) });
     return NextResponse.json({ success: false, error: 'failed to create spot' }, { status: 500 });
   }
 }

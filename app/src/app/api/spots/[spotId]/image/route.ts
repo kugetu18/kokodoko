@@ -17,6 +17,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { declaredBodyExceeds, INVALID_MULTIPART_MESSAGE } from '@/lib/adminInput';
 import { getBlobStore } from '@/lib/blob';
+import { formatError } from '@/lib/chat/errors';
 import { getRepositories } from '@/lib/data';
 import { isValidImageOwnerId, versionedImageKey } from '@/lib/image/keys';
 import {
@@ -27,6 +28,7 @@ import {
   replaceStoredImage,
   withImageTargetLock,
 } from '@/lib/image/upload';
+import { logger } from '@/lib/logger';
 
 type Params = { params: Promise<{ spotId: string }> };
 
@@ -36,15 +38,18 @@ const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 const MAX_REQUEST_BYTES = MAX_BYTES + 1024 * 1024;
 /** 大きさの上限を超えたときの文言。 */
 const TOO_LARGE_MESSAGE = `ファイルサイズは ${MAX_BYTES / 1024 / 1024}MB 以下にしてください`;
-const LOG_PREFIX = '[spots:[id]:image:POST]';
-const DELETE_LOG_PREFIX = '[spots:[id]:image:DELETE]';
+const LOG_SOURCE = 'spots:[id]:image:POST';
+const DELETE_LOG_SOURCE = 'spots:[id]:image:DELETE';
+
+/** 警告のログに載せる、失敗の文言。 */
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** 同じスポットの画像への登録・削除の順番待ちのキー。 */
 const lockTarget = (spotId: string) => `spot-image:${spotId}`;
 
 /** 順番待ちが長すぎたときの応答（503）。 */
-function busyResponse(logPrefix: string, error: unknown) {
-  console.warn(`${logPrefix} busy:`, error);
+async function busyResponse(logSource: string, error: unknown) {
+  await logger.warn({ event: 'spots.image_busy', source: logSource, error: messageOf(error) });
   return NextResponse.json({ success: false, error: IMAGE_BUSY_MESSAGE }, { status: 503 });
 }
 
@@ -72,7 +77,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     try {
       formData = await request.formData();
     } catch (error) {
-      console.warn(`${LOG_PREFIX} invalid multipart body:`, error);
+      await logger.warn({ event: 'spots.image_invalid_body', error: messageOf(error) });
       return NextResponse.json({ success: false, error: INVALID_MULTIPART_MESSAGE }, { status: 400 });
     }
     const file = formData.get('file');
@@ -91,7 +96,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     }
 
     // WebP に変換する（画像として読めないものは 400、変換の失敗は 500。元の形式では保存しない）
-    const converted = await convertForUpload(new Uint8Array(await file.arrayBuffer()), 'spot', LOG_PREFIX);
+    const converted = await convertForUpload(new Uint8Array(await file.arrayBuffer()), 'spot', LOG_SOURCE);
     if (!converted.ok) {
       return NextResponse.json({ success: false, error: converted.error }, { status: converted.status });
     }
@@ -111,7 +116,7 @@ export async function POST(request: NextRequest, { params }: Params) {
         previousKey: current.imagePath,
         readCurrentKey,
         commit: () => spots.update(spotId, { imagePath: objectPath }),
-        logPrefix: LOG_PREFIX,
+        logSource: LOG_SOURCE,
       });
       return true;
     });
@@ -121,8 +126,8 @@ export async function POST(request: NextRequest, { params }: Params) {
     }
     return NextResponse.json({ success: true, imagePath: objectPath });
   } catch (error) {
-    if (isImageBusyError(error)) return busyResponse(LOG_PREFIX, error);
-    console.error(`${LOG_PREFIX} error:`, error);
+    if (isImageBusyError(error)) return busyResponse(LOG_SOURCE, error);
+    await logger.error({ event: 'spots.image_upload_failed', error: formatError(error) });
     return NextResponse.json(
       { success: false, error: 'failed to upload spot image' },
       { status: 500 }
@@ -151,7 +156,7 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
           blobs: getBlobStore(),
           key: prev,
           readCurrentKey: async () => (await spots.get(spotId))?.imagePath,
-          logPrefix: DELETE_LOG_PREFIX,
+          logSource: DELETE_LOG_SOURCE,
           what: 'image object',
         });
       }
@@ -162,8 +167,8 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
     }
     return NextResponse.json({ success: true });
   } catch (error) {
-    if (isImageBusyError(error)) return busyResponse(DELETE_LOG_PREFIX, error);
-    console.error(`${DELETE_LOG_PREFIX} error:`, error);
+    if (isImageBusyError(error)) return busyResponse(DELETE_LOG_SOURCE, error);
+    await logger.error({ event: 'spots.image_remove_failed', error: formatError(error) });
     return NextResponse.json(
       { success: false, error: 'failed to delete spot image' },
       { status: 500 }

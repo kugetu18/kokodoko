@@ -1,5 +1,6 @@
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import { describe, expect, it, vi } from 'vitest';
+import { captureLogs } from '@/lib/auth/testing';
 import { tryAdmitChat } from '@/lib/chatControl/operations';
 import type { KnowledgeIndexRecord } from '@/lib/search/types';
 import {
@@ -285,33 +286,79 @@ describe('knowledgeIndex (Firestore)', () => {
   });
 
   it('必須フィールドが欠けたレコードは警告して除外し、知らないフィールドは捨てる', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      const { db, store } = createFakeDb();
-      const repo = createFirestoreRepositories(db).knowledgeIndex;
-      store.set(`${ROOT}/knowledgeIndex/bad`, { docId: 'bad', areaId: 'a1' });
-      store.set(`${ROOT}/knowledgeIndex/ok`, { ...indexRecord('ok', 'a1'), legacyField: 'x' });
-      expect(await repo.listAll()).toEqual([indexRecord('ok', 'a1')]);
-      expect(await repo.get('bad')).toBeNull();
-      expect(warn).toHaveBeenCalled();
-    } finally {
-      warn.mockRestore();
-    }
+    const logs = captureLogs();
+    const { db, store } = createFakeDb();
+    const repo = createFirestoreRepositories(db).knowledgeIndex;
+    store.set(`${ROOT}/knowledgeIndex/bad`, { docId: 'bad', areaId: 'a1' });
+    store.set(`${ROOT}/knowledgeIndex/ok`, { ...indexRecord('ok', 'a1'), legacyField: 'x' });
+    expect(await repo.listAll()).toEqual([indexRecord('ok', 'a1')]);
+    expect(await repo.get('bad')).toBeNull();
+    const excluded = expect.objectContaining({
+      severity: 'WARNING',
+      event: 'knowledge_index.invalid_record',
+      docId: 'bad',
+    });
+    expect(logs).toEqual([excluded, excluded]);
   });
 });
 
 describe('normalizeKnowledgeIndexRecord', () => {
   it('壊れた embedding は無いものとして扱い、レコード自体は残す', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      const got = normalizeKnowledgeIndexRecord({
-        ...indexRecord('d1', 'a1'),
-        embedding: { model: 'm', dims: 2, vector: 'nope' },
-      });
-      expect(got).toEqual(indexRecord('d1', 'a1'));
-    } finally {
-      warn.mockRestore();
-    }
+    const logs = captureLogs();
+    const got = normalizeKnowledgeIndexRecord({
+      ...indexRecord('d1', 'a1'),
+      embedding: { model: 'm', dims: 2, vector: 'nope' },
+    });
+    expect(got).toEqual(indexRecord('d1', 'a1'));
+    expect(logs).toEqual([
+      expect.objectContaining({ severity: 'WARNING', event: 'knowledge_index.invalid_embedding', docId: 'd1' }),
+    ]);
+  });
+});
+
+// ---- 失敗と境界 ----
+
+/** 文書の update が、指定の例外で失敗するだけの偽 Firestore。 */
+function createFailingUpdateDb(failure: Error): Firestore {
+  const doc = { update: async () => Promise.reject(failure) };
+  const inner = { doc: () => doc };
+  return { collection: () => ({ doc: () => ({ collection: () => inner }) }) } as unknown as Firestore;
+}
+
+describe('NotFound 以外の失敗 (Firestore)', () => {
+  // 権限や通信の失敗を「対象が無い」に取り違えないよう、もとの例外のまま投げる
+  const failure = Object.assign(new Error('7 PERMISSION_DENIED'), { code: 7 });
+
+  it('update は、もとの例外をそのまま投げる', async () => {
+    const { areas } = createFirestoreRepositories(createFailingUpdateDb(failure));
+    await expect(areas.update('a1', { name: 'x' })).rejects.toBe(failure);
+  });
+
+  it('incrementSpotsRevision は、もとの例外をそのまま投げる', async () => {
+    const { areas } = createFirestoreRepositories(createFailingUpdateDb(failure));
+    await expect(areas.incrementSpotsRevision('a1')).rejects.toBe(failure);
+  });
+});
+
+describe('索引の壊れた値 (Firestore)', () => {
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['文字列', 'record'],
+    ['数値', 5],
+    ['docId が文字列でないレコード', { ...indexRecord('d1', 'a1'), docId: 5 }],
+  ])('%s は null にし、ログの docId は null', (_label, data) => {
+    const logs = captureLogs();
+    expect(normalizeKnowledgeIndexRecord(data)).toBeNull();
+    expect(logs).toEqual([expect.objectContaining({ event: 'knowledge_index.invalid_record', docId: null })]);
+  });
+
+  it('版の文書の revision が数値でない・無いときは 0', async () => {
+    const { db, store } = createFakeDb();
+    store.set(`${ROOT}/knowledgeIndexMeta/a1`, { revision: '3' });
+    store.set(`${ROOT}/knowledgeIndexMeta/a2`, {});
+    const repo = createFirestoreRepositories(db).knowledgeIndex;
+    expect(await repo.getRevisions(['a1', 'a2'])).toEqual({ a1: 0, a2: 0 });
   });
 });
 

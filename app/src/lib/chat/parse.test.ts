@@ -12,9 +12,10 @@ describe('parseStage1', () => {
   });
 
   it('正常系', () => {
-    expect(parseStage1('{"spotIds":["a","b"],"needsKnowledge":true}')).toEqual({
+    expect(parseStage1('{"spotIds":["a","b"],"needsKnowledge":true,"questionKind":"place"}')).toEqual({
       spotIds: ['a', 'b'],
       needsKnowledge: true,
+      questionKind: 'place',
     });
   });
 
@@ -22,14 +23,16 @@ describe('parseStage1', () => {
     expect(parseStage1('{"spotIds":"a","needsKnowledge":false}')).toEqual({
       spotIds: [],
       needsKnowledge: false,
+      questionKind: 'unknown',
     });
-    expect(parseStage1('{}')).toEqual({ spotIds: [], needsKnowledge: false });
+    expect(parseStage1('{}')).toEqual({ spotIds: [], needsKnowledge: false, questionKind: 'unknown' });
   });
 
   it('文字列以外の要素と空 ID を除去する', () => {
-    expect(parseStage1('{"spotIds":["a",1,null,"","b",{}],"needsKnowledge":true}')).toEqual({
+    expect(parseStage1('{"spotIds":["a",1,null,"","b",{}],"needsKnowledge":true,"questionKind":"info"}')).toEqual({
       spotIds: ['a', 'b'],
       needsKnowledge: true,
+      questionKind: 'info',
     });
   });
 
@@ -39,10 +42,26 @@ describe('parseStage1', () => {
     expect(parseStage1('{"spotIds":[],"needsKnowledge":true}')?.needsKnowledge).toBe(true);
   });
 
+  it.each(['place', 'info', 'other'])('questionKind が %s ならそのまま返す', (kind) => {
+    const raw = JSON.stringify({ spotIds: ['a'], needsKnowledge: false, questionKind: kind });
+    expect(parseStage1(raw)).toEqual({ spotIds: ['a'], needsKnowledge: false, questionKind: kind });
+  });
+
+  it.each([
+    ['知らない値', { questionKind: 'facility' }],
+    ['項目なし', {}],
+    ['数値', { questionKind: 1 }],
+    ['null', { questionKind: null }],
+    ['配列', { questionKind: ['place'] }],
+  ])('questionKind が%sなら unknown にし、ほかの項目は捨てない', (_label, extra) => {
+    const raw = JSON.stringify({ spotIds: ['a'], needsKnowledge: true, ...extra });
+    expect(parseStage1(raw)).toEqual({ spotIds: ['a'], needsKnowledge: true, questionKind: 'unknown' });
+  });
+
   it('JSON として有効でも配列・null・数値のときの挙動を固定する', () => {
-    expect(parseStage1('[]')).toEqual({ spotIds: [], needsKnowledge: false });
+    expect(parseStage1('[]')).toEqual({ spotIds: [], needsKnowledge: false, questionKind: 'unknown' });
     expect(parseStage1('null')).toBeNull();
-    expect(parseStage1('1')).toEqual({ spotIds: [], needsKnowledge: false });
+    expect(parseStage1('1')).toEqual({ spotIds: [], needsKnowledge: false, questionKind: 'unknown' });
   });
 });
 
@@ -100,14 +119,15 @@ describe('parseStage2', () => {
 });
 
 describe('STAGE1_SCHEMA / STAGE2_SCHEMA', () => {
-  it('Stage1: { spotIds: string[], needsKnowledge: boolean } で両方必須', () => {
+  it('Stage1: { spotIds: string[], needsKnowledge: boolean, questionKind: string } ですべて必須', () => {
     expect(STAGE1_SCHEMA).toEqual({
       type: 'object',
       properties: {
         spotIds: { type: 'array', items: { type: 'string' } },
         needsKnowledge: { type: 'boolean' },
+        questionKind: { type: 'string' },
       },
-      required: ['spotIds', 'needsKnowledge'],
+      required: ['spotIds', 'needsKnowledge', 'questionKind'],
     });
   });
 
@@ -133,6 +153,7 @@ describe('STAGE1_SCHEMA / STAGE2_SCHEMA', () => {
     expect(STAGE1_SCHEMA.type === 'object' && Object.keys(STAGE1_SCHEMA.properties)).toEqual([
       'spotIds',
       'needsKnowledge',
+      'questionKind',
     ]);
     expect(STAGE2_SCHEMA.type === 'object' && Object.keys(STAGE2_SCHEMA.properties)).toEqual([
       'text',
