@@ -22,7 +22,7 @@ import Link from 'next/link';
 import { getRepositories } from '@/lib/data';
 import { env } from '@/lib/env';
 import {
-  fetchLabelPromotionCandidates,
+  loadLabelPromotionCandidates,
   type LabelPromotionCandidate,
 } from '@/lib/labelSuggestion';
 import { logger } from '@/lib/logger';
@@ -110,7 +110,8 @@ export default async function OperationsPage() {
   const [labelCandidates, areaNameMap, chatLogs] = await Promise.all([
     safeFetch<LabelPromotionCandidate[]>(
       'labelPromotionCandidates',
-      () => fetchLabelPromotionCandidates(),
+      // スポットと、足した定番のラベルのどちらかが読めなければ失敗になり、候補は出さない
+      () => loadLabelPromotionCandidates(),
       []
     ),
     safeFetch<Map<string, string>>(

@@ -15,3 +15,14 @@ export const AREA_SPOTS_SECTION_ID = 'spots';
 export function areaSpotsPath(areaId: string): string {
   return `/admin/areas/${encodeURIComponent(areaId)}#${AREA_SPOTS_SECTION_ID}`;
 }
+
+/** 定番のラベルの画面。 */
+export const LABELS_PATH = '/admin/labels';
+
+/** 定番のラベルの画面で、「足す」フォームに入れておく名前を渡す検索パラメーターの名前。 */
+export const LABEL_NAME_PARAM = 'name';
+
+/** 名前が入った状態で「足す」フォームを開く、定番のラベルの画面への URL。 */
+export function addLabelPath(name: string): string {
+  return `${LABELS_PATH}?${LABEL_NAME_PARAM}=${encodeURIComponent(name)}`;
+}

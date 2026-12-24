@@ -1,7 +1,15 @@
 import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import { describe, expect, it, vi } from 'vitest';
+import { MAX_ADDED_LABELS } from '@/lib/adminLimits';
 import { captureLogs } from '@/lib/auth/testing';
 import { tryAdmitChat } from '@/lib/chatControl/operations';
+import type { AddedLabel } from '@/lib/labelCatalog';
+import {
+  addCatalogLabel,
+  BrokenLabelCatalogError,
+  removeCatalogLabel,
+  updateCatalogLabel,
+} from '@/lib/labelCatalogOperations';
 import type { KnowledgeIndexRecord } from '@/lib/search/types';
 import {
   createFirestoreRepositories,
@@ -527,5 +535,104 @@ describe('chatControl (Firestore)', () => {
     await expect(tryAdmitChat(repo, NOON)).rejects.toMatchObject({ code: 10 });
     expect(tx).toMatchObject({ attempts: 5, sets: 0 });
     expect(store.get(PATH)).toEqual(onDoc);
+  });
+});
+
+// ---- labelCatalog ----
+
+// 足した定番のラベルの文書の Firestore 実装。置き場所・読み書きの回数・やり直しの間にほかの書き込みが入る場合。
+describe('labelCatalog (Firestore)', () => {
+  // 文書の置き場所（1 つだけ）。
+  const PATH = `${ROOT}/labelCatalog/current`;
+  // 操作の「今」と、それより前の時刻。
+  const NOW = 2_000;
+  const BEFORE = 1_000;
+  /** 保存済みのラベル 1 個。 */
+  const stored = (id: string, value: string, extra: Partial<AddedLabel> = {}): AddedLabel => ({
+    id,
+    value,
+    layer: 'equipment',
+    createdAt: BEFORE,
+    ...extra,
+  });
+  /** 保存済みの文書。 */
+  const docOf = (...items: AddedLabel[]) => ({ items, updatedAt: BEFORE });
+  /** 初期の文書を置いた偽の DB と保存先。between を渡すと、最初の確定を失敗させ、やり直しの前にその文書へ書き換える。 */
+  function setup(initial?: Data, between?: Data) {
+    const fake = createFakeDb();
+    if (initial) fake.store.set(PATH, initial);
+    if (between) {
+      fake.tx.abortsToInject = 1;
+      fake.tx.onAbort = () => fake.store.set(PATH, between);
+    }
+    return { ...fake, repo: createFirestoreRepositories(fake.db).labelCatalog };
+  }
+
+  it('get は文書が無ければ null、あれば生の値を返す。置き場所は kokodoko/default/labelCatalog/current', async () => {
+    const { store, repo } = setup();
+    expect(await repo.get()).toBeNull();
+    store.set(PATH, { items: 'x' });
+    expect(await repo.get()).toEqual({ items: 'x' });
+  });
+
+  it('足す・直す・消すは、どれも読み取り 1・書き込み 1。断るときと崩れているときは書き込み 0', async () => {
+    const { store, repo, tx } = setup(docOf(stored('a', '甲')));
+    await addCatalogLabel(repo, { value: '乙', layer: 'equipment' }, NOW);
+    expect(tx).toMatchObject({ gets: 1, sets: 1 });
+    await updateCatalogLabel(repo, 'a', { description: '説明' }, NOW);
+    expect(tx).toMatchObject({ gets: 2, sets: 2 });
+    await removeCatalogLabel(repo, 'a', NOW);
+    expect(tx).toMatchObject({ gets: 3, sets: 3 });
+    // 断るとき：もう無い項目。
+    expect(await removeCatalogLabel(repo, 'a', NOW)).toMatchObject({ ok: false, reason: 'not_found' });
+    expect(tx).toMatchObject({ gets: 4, sets: 3 });
+    // 崩れているとき：やり直しも起こさずに止まる。
+    store.set(PATH, { items: [{ id: 'x' }], updatedAt: BEFORE });
+    await expect(removeCatalogLabel(repo, 'x', NOW)).rejects.toBeInstanceOf(BrokenLabelCatalogError);
+    expect(tx).toMatchObject({ attempts: 5, gets: 5, sets: 3 });
+  });
+
+  it('やり直しの間に違う語が足されても、両方残り、自分の分は 1 個だけ。保存した番号と日時は、返した値と同じ', async () => {
+    const other = stored('other', '乙');
+    const { store, repo, tx } = setup(undefined, docOf(other));
+    const result = await addCatalogLabel(repo, { value: '甲', layer: 'equipment' }, NOW);
+    if (!result.ok) throw new Error(result.error);
+    expect(result.label.createdAt).toBe(NOW);
+    expect(store.get(PATH)).toEqual({ items: [other, result.label], updatedAt: NOW });
+    expect(tx).toMatchObject({ attempts: 2, sets: 1 });
+  });
+
+  it('やり直しの間に同じ語（書き方だけが違う）が足されたら、書かずに断る', async () => {
+    const between = docOf(stored('other', 'ＶＲ'));
+    const { store, repo, tx } = setup(undefined, between);
+    expect(await addCatalogLabel(repo, { value: 'vr', layer: 'equipment' }, NOW)).toMatchObject({
+      ok: false,
+      reason: 'duplicate',
+    });
+    expect(store.get(PATH)).toEqual(between);
+    expect(tx).toMatchObject({ attempts: 2, sets: 0 });
+  });
+
+  it('やり直しの間に上限まで足されたら、書かずに断る', async () => {
+    const full = Array.from({ length: MAX_ADDED_LABELS }, (_, i) => stored(`label_${i}`, `足した語${i}`));
+    // 最初の試行では、上限まで 1 つ空いている。
+    const { store, repo, tx } = setup(docOf(...full.slice(1)), docOf(...full));
+    expect(await addCatalogLabel(repo, { value: '甲', layer: 'equipment' }, NOW)).toMatchObject({
+      ok: false,
+      reason: 'limit',
+    });
+    expect(store.get(PATH)).toEqual(docOf(...full));
+    expect(tx).toMatchObject({ attempts: 2, sets: 0 });
+  });
+
+  it('やり直しの間に消された項目は、直しても復活しない', async () => {
+    const rest = stored('b', '乙');
+    const { store, repo, tx } = setup(docOf(stored('a', '甲'), rest), docOf(rest));
+    expect(await updateCatalogLabel(repo, 'a', { description: '新しい説明' }, NOW)).toMatchObject({
+      ok: false,
+      reason: 'not_found',
+    });
+    expect(store.get(PATH)).toEqual(docOf(rest));
+    expect(tx).toMatchObject({ attempts: 2, sets: 0 });
   });
 });

@@ -8,6 +8,7 @@
  * コレクションのパスは `kokodoko/default/{areas,spots,anchorPoints,knowledgeDocs,knowledgeIndex,knowledgeIndexMeta}`。
  * チャットの切り替えは文書 1 つだけで、`kokodoko/default/chatControl/current`。
  * 来館者ごとの 1 日の質問の数は `kokodoko/default/visitorUsage/{来館者の番号}`（expireAt で TTL の自動削除を掛ける想定）。
+ * 管理画面で足した定番のラベルも文書 1 つだけで、`kokodoko/default/labelCatalog/current`（全エリア共通）。
  * 他のデータと混ざらないよう、既存 DB 内のサブツリーに分離している（丸ごと削除できる）。
  * 永続データのパス・フィールド名はここでは変えない。
  */
@@ -41,6 +42,7 @@ import {
   type KnowledgeDocPatch,
   type KnowledgeDocRepository,
   type KnowledgeIndexRepository,
+  type LabelCatalogRepository,
   type RawVisitorUsageRecord,
   type Repositories,
   type SpotPatch,
@@ -54,6 +56,10 @@ const ROOT_DOC_ID = 'default';
 /** チャットの切り替えの文書を置くコレクションと文書 ID（文書は 1 つだけ）。 */
 const CHAT_CONTROL_COLLECTION = 'chatControl';
 const CHAT_CONTROL_DOC_ID = 'current';
+
+/** 管理画面で足した定番のラベルの文書を置くコレクションと文書 ID（文書は 1 つだけ）。 */
+const LABEL_CATALOG_COLLECTION = 'labelCatalog';
+const LABEL_CATALOG_DOC_ID = 'current';
 
 /** 来館者ごとの 1 日の質問の数を置くコレクション（文書 ID は来館者の番号）。 */
 const VISITOR_USAGE_COLLECTION = 'visitorUsage';
@@ -392,7 +398,28 @@ export function createFirestoreRepositories(db: Firestore): Repositories {
     },
   };
 
-  return { areas, spots, anchorPoints, knowledgeDocs, knowledgeIndex, chatControl };
+  const labelCatalogDoc = () => root().collection(LABEL_CATALOG_COLLECTION).doc(LABEL_CATALOG_DOC_ID);
+
+  const labelCatalog: LabelCatalogRepository = {
+    async get() {
+      // 文書が無いとき data() は undefined を返すので、null にそろえる。
+      const snap = await labelCatalogDoc().get();
+      return snap.data() ?? null;
+    },
+    async transact(change) {
+      // 競合したときは SDK が関数ごと呼び直す（既定で最大 5 回）。結果は関数の戻り値として返す。
+      return db.runTransaction(async (tx) => {
+        const ref = labelCatalogDoc();
+        const snap = await tx.get(ref);
+        const { write, result } = change(snap.data() ?? null);
+        // merge でも配列は丸ごと置き換わるので、消した項目は残らない。残るのは items と updatedAt 以外の項目だけ。
+        if (write) tx.set(ref, toFirestoreData(write), { merge: true });
+        return result;
+      });
+    },
+  };
+
+  return { areas, spots, anchorPoints, knowledgeDocs, knowledgeIndex, chatControl, labelCatalog };
 }
 
 /** 本番用。初回呼び出し時に Firebase Admin を初期化して Firestore に接続する。 */

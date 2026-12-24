@@ -4,45 +4,22 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { AREA_SPOTS_SECTION_ID } from '@/lib/adminPaths';
-import { getRepositories } from '@/lib/data';
-import type { AnchorPoint, Area, Spot, SpotLabelDomain } from '@/lib/types';
+import { LABEL_DOMAIN_NAMES } from '@/lib/labelCatalog';
 import MapEditor from '@/components/MapEditor';
 import MapUploader from '@/components/MapUploader';
 import SpotLabelDefaultControl from './SpotLabelDefaultControl';
 import FallbackForm from './FallbackForm';
+import { loadAreaEditView } from './loadAreaEditView';
 
 export const dynamic = 'force-dynamic';
 
-// 施設タイプ表示ラベル。SpotLabelDomain enum に対応する日本語名。
-// この画面では表示のみ（編集 UI は無い）。
-const DOMAIN_LABEL: Record<SpotLabelDomain, string> = {
-  shrine: '神社・寺院',
-  zoo: '動物園',
-  'theme-park': 'テーマパーク・遊園地',
-};
-
 type Params = { params: Promise<{ areaId: string }> };
-
-async function fetchData(areaId: string): Promise<{
-  area: Area | null;
-  spots: Spot[];
-  anchors: AnchorPoint[];
-}> {
-  const repos = getRepositories();
-  const area = await repos.areas.get(areaId);
-  if (!area) return { area: null, spots: [], anchors: [] };
-
-  const [spots, anchors] = await Promise.all([
-    repos.spots.list({ areaId }),
-    repos.anchorPoints.list({ areaId }),
-  ]);
-  return { area, spots, anchors };
-}
 
 export default async function AreaDetail({ params }: Params) {
   const { areaId } = await params;
-  const { area, spots, anchors } = await fetchData(areaId);
-  if (!area) notFound();
+  const view = await loadAreaEditView(areaId);
+  if (!view) notFound();
+  const { area, spots, anchors, labelCatalog, labelCatalogFailed } = view;
 
   return (
     <main className="mx-auto max-w-6xl p-8">
@@ -59,7 +36,7 @@ export default async function AreaDetail({ params }: Params) {
             <span className="ml-3">
               施設タイプ:{' '}
               <span className="font-medium text-gray-700">
-                {area.domain ? DOMAIN_LABEL[area.domain] : '未設定（すべての施設タイプ）'}
+                {area.domain ? LABEL_DOMAIN_NAMES[area.domain] : '未設定（すべての施設タイプ）'}
               </span>
             </span>
           </p>
@@ -93,7 +70,18 @@ export default async function AreaDetail({ params }: Params) {
         // 運用モニタリングの「スポットを見直す」リンクの行き先。着地した節の上に少し余白を残す。
         <section id={AREA_SPOTS_SECTION_ID} className="scroll-mt-4 border border-gray-200 rounded-md p-4 mb-6">
           <h2 className="font-semibold mb-3">スポット・QR アンカー配置</h2>
-          <MapEditor area={area} initialSpots={spots} initialAnchors={anchors} />
+          {/* 足した分だけを読めなかったとき。もとからある定番は選べるので、編集はそのまま続けられる。 */}
+          {labelCatalogFailed && (
+            <p className="mb-3 text-sm text-red-700 bg-red-50 border border-red-200 rounded-md p-2">
+              足した定番を読めませんでした。『自由』と出ることがあります
+            </p>
+          )}
+          <MapEditor
+            area={area}
+            initialSpots={spots}
+            initialAnchors={anchors}
+            labelCatalog={labelCatalog}
+          />
         </section>
       ) : (
         <p id={AREA_SPOTS_SECTION_ID} className="scroll-mt-4 text-sm text-gray-500 mb-6">

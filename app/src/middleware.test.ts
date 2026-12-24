@@ -406,11 +406,14 @@ describe('config.matcher', () => {
     '/admin/areas/area-1',
     '/admin/areas/area-1/knowledge',
     '/admin/knowledge',
+    '/admin/labels',
     '/admin/operations',
     '/g/anchor-1',
     '/privacy',
     '/privacy/xxx',
     '/api/admin/chat-control',
+    '/api/admin/label-catalog',
+    '/api/admin/label-catalog/label-1',
     '/api/anchors',
     '/api/anchors/anchor-1',
     '/api/areas',
@@ -479,6 +482,40 @@ describe('middleware: チャットの切り替え', () => {
       passedThrough(middleware(request('/api/admin/chat-control', { method: 'POST', cookie, origin: TEST_ORIGIN }))),
     ).toBe(true);
     expect(passedThrough(middleware(request('/admin/chat', { cookie })))).toBe(true);
+  });
+});
+
+// 定番のラベルの画面と管理用 API が、ほかの管理画面と同じく守られること。
+describe('middleware: 定番のラベル', () => {
+  // 足す・直す・消すの要求。
+  const API_REQUESTS: Array<[method: string, pathname: string]> = [
+    ['POST', '/api/admin/label-catalog'],
+    ['PATCH', '/api/admin/label-catalog/label-1'],
+    ['DELETE', '/api/admin/label-catalog/label-1'],
+  ];
+
+  // 正しい設定（https の APP_ORIGIN）で始める。
+  beforeEach(() => {
+    stubAuthEnv(authEnv());
+  });
+
+  it('画面は middleware を通るパスで、セッションなしではログインへ 307、ありなら通す', () => {
+    expect(unstable_doesMiddlewareMatch({ config, url: '/admin/labels' })).toBe(true);
+    const page = middleware(request('/admin/labels'));
+    expect(page.status).toBe(307);
+    expect(page.headers.get('location')).toBe(`${TEST_ORIGIN}/auth/login?next=%2Fadmin%2Flabels`);
+    expect(passedThrough(middleware(request('/admin/labels', { cookie: sessionCookie() })))).toBe(true);
+  });
+
+  it.each(API_REQUESTS)('%s %s は、セッションなしでは 401。ありでも Origin が無い・違うと 403、一致すれば通す', (method, pathname) => {
+    expect(unstable_doesMiddlewareMatch({ config, url: pathname })).toBe(true);
+    // セッションなし。
+    expect(middleware(request(pathname, { method, origin: TEST_ORIGIN })).status).toBe(401);
+    // セッションあり：Origin が無い・違う・一致する。
+    const cookie = sessionCookie();
+    expect(middleware(request(pathname, { method, cookie })).status).toBe(403);
+    expect(middleware(request(pathname, { method, cookie, origin: 'https://evil.example' })).status).toBe(403);
+    expect(passedThrough(middleware(request(pathname, { method, cookie, origin: TEST_ORIGIN })))).toBe(true);
   });
 });
 

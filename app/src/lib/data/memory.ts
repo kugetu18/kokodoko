@@ -27,6 +27,8 @@ import {
   type KnowledgeDocPatch,
   type KnowledgeDocRepository,
   type KnowledgeIndexRepository,
+  type LabelCatalogRepository,
+  type RawAddedLabelsRecord,
   type RawChatControlRecord,
   type RawVisitorUsageRecord,
   type Repositories,
@@ -49,6 +51,8 @@ export interface MemorySeed {
   chatControl?: RawChatControlRecord;
   /** 来館者ごとの 1 日の質問の数の文書（来館者の番号をキーにした生の形）。省略時は文書なし。 */
   visitorUsage?: Record<string, RawVisitorUsageRecord>;
+  /** 管理画面で足した定番のラベルの文書。形の崩れた文書の試験にも使えるよう、生の形で受け取る。省略時は文書なし。 */
+  labelCatalog?: RawAddedLabelsRecord;
 }
 
 function clone<T>(value: T): T {
@@ -306,6 +310,21 @@ export function createMemoryRepositories(seed: MemorySeed = {}): MemoryRepositor
     },
   };
 
+  // 管理画面で足した定番のラベルの文書（1 つだけ）。無いときは null。
+  let labelCatalogRecord: Rec | null = seed.labelCatalog ? toStored(seed.labelCatalog) : null;
+
+  const labelCatalog: LabelCatalogRepository = {
+    async get() {
+      return labelCatalogRecord ? clone(labelCatalogRecord) : null;
+    },
+    async transact(change) {
+      // 読んでから書くまでの間に await を挟まない（チャットの切り替えと同じく、同時に呼ばれても順番に処理される）。
+      const { write, result } = change(labelCatalogRecord ? clone(labelCatalogRecord) : null);
+      if (write) labelCatalogRecord = { ...(labelCatalogRecord ?? {}), ...toStored(write) };
+      return result;
+    },
+  };
+
   const dumpOf = (store: Store): Record<string, Rec> =>
     Object.fromEntries([...store.records].map(([id, r]) => [id, clone(r)]));
 
@@ -316,6 +335,7 @@ export function createMemoryRepositories(seed: MemorySeed = {}): MemoryRepositor
     knowledgeDocs,
     knowledgeIndex,
     chatControl,
+    labelCatalog,
     dump: () => ({
       areas: dumpOf(areaStore),
       spots: dumpOf(spotStore),

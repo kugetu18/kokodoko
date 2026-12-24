@@ -162,6 +162,20 @@ test.describe('来館者画面と管理画面で CSP の違反が出ない', () 
 
       await expectNoViolations(page, watch);
     });
+
+    test('定番のラベルの画面', async ({ page }) => {
+      const watch = await watchCsp(page);
+      expectCspHeader(await page.goto('/admin/labels'));
+
+      // 引き継ぎの後に動く部分も見るため、選び方で変わる入力欄（施設タイプ）を出すところまで動かす
+      const layer = page.getByRole('combobox', { name: 'タブ' });
+      await expect(layer).toBeVisible();
+      await waitForHydration(layer);
+      await layer.selectOption({ label: '施設タイプ別' });
+      await expect(page.getByRole('combobox', { name: '施設タイプ' })).toBeVisible();
+
+      await expectNoViolations(page, watch);
+    });
   });
 });
 

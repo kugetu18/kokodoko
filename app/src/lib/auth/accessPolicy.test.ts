@@ -13,6 +13,7 @@ const PAGES: Row[] = [
   ['GET', '/admin/areas/area-1', 'protected'],
   ['GET', '/admin/areas/area-1/knowledge', 'protected'],
   ['GET', '/admin/knowledge', 'protected'],
+  ['GET', '/admin/labels', 'protected'],
   ['GET', '/admin/operations', 'protected'],
   ['GET', '/g/anchor-1', 'public'],
   ['HEAD', '/g/anchor-1', 'public'],
@@ -26,6 +27,9 @@ const PAGES: Row[] = [
 const ROUTES: Row[] = [
   ['GET', '/api/admin/chat-control', 'protected'],
   ['POST', '/api/admin/chat-control', 'protected'],
+  ['POST', '/api/admin/label-catalog', 'protected'],
+  ['PATCH', '/api/admin/label-catalog/label-1', 'protected'],
+  ['DELETE', '/api/admin/label-catalog/label-1', 'protected'],
   ['GET', '/api/anchors', 'protected'],
   ['POST', '/api/anchors', 'protected'],
   ['DELETE', '/api/anchors/anchor-1', 'protected'],

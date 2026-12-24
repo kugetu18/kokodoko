@@ -22,26 +22,13 @@
 import { useMemo, useState } from 'react';
 import { getLabelChipView } from '@/components/admin/labelChip';
 import {
-  SPOT_CATEGORIES,
-  type SpotLabelDefinition,
-  type SpotLabelDomain,
-  type SpotLabelLayer,
-} from '@/lib/types';
-
-/** タブの並び順とユーザー向けラベル。'domain' は domain prop の値で表示制御される。 */
-const LAYER_TABS: ReadonlyArray<{ key: SpotLabelLayer; label: string }> = [
-  { key: 'equipment', label: '設備' },
-  { key: 'audience', label: '対象者' },
-  { key: 'atmosphere', label: '雰囲気' },
-  { key: 'domain', label: '施設タイプ別' },
-];
-
-/** ドメイン enum → ユーザー向けラベル。タブ表示の補助に使う。 */
-const DOMAIN_LABEL: Record<SpotLabelDomain, string> = {
-  shrine: '神社・寺院',
-  zoo: '動物園',
-  'theme-park': 'テーマパーク・遊園地',
-};
+  addSelectedLabel,
+  isLabelSelected,
+  removeSelectedLabel,
+  toggleSelectedLabel,
+} from '@/components/admin/labelSelection';
+import { createLabelIndex, LABEL_DOMAIN_NAMES, LABEL_LAYERS, type LabelIndex } from '@/lib/labelCatalog';
+import type { SpotLabelDefinition, SpotLabelDomain, SpotLabelLayer } from '@/lib/types';
 
 /** 推奨ラベル件数の下限・上限。ラベルはチャット検索の主な手がかりなので、少なすぎる・多すぎるを警告する。 */
 const RECOMMENDED_MIN = 3;
@@ -53,6 +40,8 @@ interface Props {
   value: string[];
   /** 親フォームへ次の labels を通知 */
   onChange: (next: string[]) => void;
+  /** 定番のラベルの一覧。タブのボタンに並べ、「自由」の印と助言の判定にも使う */
+  labelCatalog: readonly SpotLabelDefinition[];
   /** 編集中エリアの施設タイプ。指定すれば「施設タイプ別」タブはこの値のラベルのみ表示 */
   domain?: SpotLabelDomain;
   /** フォーム全体の disabled 状態を伝搬 */
@@ -60,17 +49,18 @@ interface Props {
 }
 
 /**
- * SPOT_CATEGORIES を layer/domain でフィルタしたカタログ語を返す。
+ * 定番の一覧を layer/domain で絞って返す。
  * domain タブで area.domain が未設定なら全ドメインの語彙を表示する（汎用施設扱い）。
  */
 function filterCatalog(
+  labelCatalog: readonly SpotLabelDefinition[],
   layer: SpotLabelLayer,
   domain: SpotLabelDomain | undefined
 ): readonly SpotLabelDefinition[] {
   if (layer !== 'domain') {
-    return SPOT_CATEGORIES.filter((c) => c.layer === layer);
+    return labelCatalog.filter((c) => c.layer === layer);
   }
-  return SPOT_CATEGORIES.filter(
+  return labelCatalog.filter(
     (c) => c.layer === 'domain' && (domain === undefined || c.domain === domain)
   );
 }
@@ -78,57 +68,55 @@ function filterCatalog(
 export default function LabelInput({
   value,
   onChange,
+  labelCatalog,
   domain,
   disabled = false,
 }: Props) {
   const [activeLayer, setActiveLayer] = useState<SpotLabelLayer>('equipment');
   const [freeInput, setFreeInput] = useState('');
 
-  // 現在の labels を Set 化して include 判定・重複検知を O(1) にする
-  const selectedSet = useMemo(() => new Set(value), [value]);
+  // 付いている文字のまま定番の一覧を引くための補助（定番かどうか・どの層か）
+  const catalogIndex = useMemo(() => createLabelIndex(labelCatalog), [labelCatalog]);
 
   // 各層のラベル数バッジ用カウント（タブ表示）
   const layerCounts = useMemo<Record<SpotLabelLayer, number>>(() => {
     return {
-      equipment: filterCatalog('equipment', domain).length,
-      audience: filterCatalog('audience', domain).length,
-      atmosphere: filterCatalog('atmosphere', domain).length,
-      domain: filterCatalog('domain', domain).length,
+      equipment: filterCatalog(labelCatalog, 'equipment', domain).length,
+      audience: filterCatalog(labelCatalog, 'audience', domain).length,
+      atmosphere: filterCatalog(labelCatalog, 'atmosphere', domain).length,
+      domain: filterCatalog(labelCatalog, 'domain', domain).length,
     };
-  }, [domain]);
+  }, [labelCatalog, domain]);
 
-  // 現在表示中のタブのカタログ語
+  // 現在表示中のタブの定番のラベル
   const visibleCatalog = useMemo(
-    () => filterCatalog(activeLayer, domain),
-    [activeLayer, domain]
+    () => filterCatalog(labelCatalog, activeLayer, domain),
+    [labelCatalog, activeLayer, domain]
   );
 
-  /** ラベルをトグル選択（既に入っていれば削除、無ければ追加）。 */
+  /** 定番のラベルのボタン。同じ語が付いていれば全部外し、無ければ足す。 */
   function toggle(label: string) {
     if (disabled) return;
-    const trimmed = label.trim();
-    if (!trimmed) return;
-    if (selectedSet.has(trimmed)) {
-      onChange(value.filter((v) => v !== trimmed));
-    } else {
-      onChange([...value, trimmed]);
-    }
+    onChange(toggleSelectedLabel(value, label));
+  }
+
+  /** 選択中チップの「×」。押した 1 個だけを外す。 */
+  function remove(label: string) {
+    if (disabled) return;
+    onChange(removeSelectedLabel(value, label));
   }
 
   /** 自由ラベル入力欄からの追加。Enter / [+ 追加] ボタン共通。 */
   function addFreeLabel(input: string) {
     if (disabled) return;
-    const trimmed = input.trim();
-    if (!trimmed || selectedSet.has(trimmed)) {
-      setFreeInput('');
-      return;
-    }
-    onChange([...value, trimmed]);
+    // 空の入力や、同じ語がもう付いているときは変わらないので、親へは通知せず入力欄だけ空にする
+    const next = addSelectedLabel(value, input);
+    if (next !== value) onChange(next);
     setFreeInput('');
   }
 
   // ガイダンスメッセージの組み立て
-  const guidance = buildGuidance(value);
+  const guidance = buildGuidance(value, catalogIndex);
 
   return (
     <div className="space-y-2">
@@ -140,18 +128,18 @@ export default function LabelInput({
         </span>
         {domain && (
           <span className="text-gray-500">
-            施設タイプ: <span className="font-medium">{DOMAIN_LABEL[domain]}</span>
+            施設タイプ: <span className="font-medium">{LABEL_DOMAIN_NAMES[domain]}</span>
           </span>
         )}
       </div>
 
       {/* 選択中チップ表示 */}
-      <SelectedChips value={value} onRemove={toggle} disabled={disabled} />
+      <SelectedChips value={value} catalogIndex={catalogIndex} onRemove={remove} disabled={disabled} />
 
       {/* 定番のラベルの選択（4 つのタブ） */}
       <div className="border border-gray-200 rounded-md">
         <div role="tablist" className="flex border-b border-gray-200 bg-gray-50">
-          {LAYER_TABS.map((tab) => {
+          {LABEL_LAYERS.map((tab) => {
             const isActive = activeLayer === tab.key;
             const count = layerCounts[tab.key];
             return (
@@ -179,7 +167,7 @@ export default function LabelInput({
             <p className="text-xs text-gray-500">このタブのラベルはありません。</p>
           ) : (
             visibleCatalog.map((def) => {
-              const selected = selectedSet.has(def.value);
+              const selected = isLabelSelected(value, def.value);
               return (
                 <button
                   key={def.value}
@@ -251,15 +239,17 @@ export default function LabelInput({
 }
 
 /**
- * 選択中チップ表示。カタログ語と自由ラベルを区別表示する。
+ * 選択中チップ表示。定番のラベルと自由ラベルを区別表示する。
  * 並び順は選択順（onChange 配列の順）を保つ。
  */
 function SelectedChips({
   value,
+  catalogIndex,
   onRemove,
   disabled,
 }: {
   value: string[];
+  catalogIndex: LabelIndex;
   onRemove: (label: string) => void;
   disabled: boolean;
 }) {
@@ -273,7 +263,7 @@ function SelectedChips({
   return (
     <div className="flex flex-wrap gap-1 border border-gray-200 rounded-md p-2">
       {value.map((v) => {
-        const { isCatalog, display, badge } = getLabelChipView(v);
+        const { isCatalog, display, badge } = getLabelChipView(v, catalogIndex);
         return (
           <span
             key={v}
@@ -314,7 +304,7 @@ interface GuidanceEntry {
  * ラベルの件数と層バランスから、運用者へのガイダンスを簡易判定する。
  * 警告 = recall 低下リスクが構造的にあるケース、info = 行き過ぎ注意のみ。
  */
-function buildGuidance(value: string[]): GuidanceEntry[] {
+function buildGuidance(value: string[], catalogIndex: LabelIndex): GuidanceEntry[] {
   const entries: GuidanceEntry[] = [];
   if (value.length === 0) {
     entries.push({
@@ -337,13 +327,12 @@ function buildGuidance(value: string[]): GuidanceEntry[] {
   }
 
   // 層分布チェック（設備系のみで対象者/雰囲気が空なら recall を落とす典型）
-  const layerByValue = new Map(SPOT_CATEGORIES.map((c) => [c.value, c.layer]));
   let hasEquipment = false;
   let hasAudience = false;
   let hasAtmosphere = false;
   let domainCount = 0;
   for (const v of value) {
-    const layer = layerByValue.get(v);
+    const layer = catalogIndex.find(v)?.layer;
     if (layer === 'equipment') hasEquipment = true;
     else if (layer === 'audience') hasAudience = true;
     else if (layer === 'atmosphere') hasAtmosphere = true;

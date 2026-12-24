@@ -13,11 +13,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   isSpotLabelShown,
-  SPOT_CATEGORIES,
   type AnchorPoint,
   type Area,
   type Spot,
+  type SpotLabelDefinition,
 } from '@/lib/types';
+import { createLabelIndex, type LabelIndex } from '@/lib/labelCatalog';
 import LabelInput from '@/components/admin/LabelInput';
 import { MAX_URL_CHARS } from '@/lib/adminLimits';
 import { blobProxyPath } from '@/lib/blob/http';
@@ -55,7 +56,7 @@ const LABEL_VISIBILITY_OPTIONS: {
 ];
 
 // 登録済みスポット一覧の並び替えキー。一覧表示のみに作用し、データ・APIには非影響。
-// 'label' は SPOT_CATEGORIES のカタログ定義順を「代表ラベル」として使用し、
+// 'label' は定番の一覧の並び順を「代表ラベル」の基準にし、
 // labels の入力順に依存しない安定したソートにする（同じ機能のスポットをまとめて編集できる）。
 type SpotSort = 'created' | 'name' | 'label' | 'unset-first';
 const SPOT_SORT_OPTIONS: { value: SpotSort; label: string }[] = [
@@ -65,20 +66,13 @@ const SPOT_SORT_OPTIONS: { value: SpotSort; label: string }[] = [
   { value: 'unset-first', label: '画像/URL 未設定を先頭' },
 ];
 
-// カタログ語の登場順位。'ラベル順' ソートで「代表ラベル」を決める基準。
-// 設備系（トイレ・カフェ…）が若く、自由ラベルしか持たないスポットは末尾に寄せる。
-const CATALOG_ORDER = new Map<string, number>(
-  SPOT_CATEGORIES.map((c, i) => [c.value, i])
-);
-
-/** spot.labels の中で最も若いカタログ順位を返す。カタログ語が一つも無ければ Infinity。 */
-function representativeLabelOrder(labels: readonly string[]): number {
-  let best = Infinity;
-  for (const l of labels) {
-    const idx = CATALOG_ORDER.get(l);
-    if (idx !== undefined && idx < best) best = idx;
-  }
-  return best;
+/**
+ * spot.labels の中で最も若い、定番の一覧の中の順番を返す。'ラベル順' ソートで「代表ラベル」を決める基準。
+ * 設備系（トイレ・カフェ…）が若い。定番のラベルが一つも無ければ Infinity（自由ラベルだけのスポットは末尾に寄る）。
+ * 書き方だけが違う語は、定番の語と同じ順番になる。
+ */
+function representativeLabelOrder(labels: readonly string[], catalogIndex: LabelIndex): number {
+  return Math.min(...labels.map((label) => catalogIndex.orderOf(label)));
 }
 
 interface AnchorFormState {
@@ -89,6 +83,8 @@ interface Props {
   area: Area;
   initialSpots: Spot[];
   initialAnchors: AnchorPoint[];
+  /** 定番のラベルの一覧（並び順どおり）。ラベルの入力欄と「ラベル順」に使う。 */
+  labelCatalog: readonly SpotLabelDefinition[];
 }
 
 const EMPTY_SPOT_FORM: SpotFormState = {
@@ -100,7 +96,7 @@ const EMPTY_SPOT_FORM: SpotFormState = {
 };
 const EMPTY_ANCHOR_FORM: AnchorFormState = { label: '' };
 
-export default function MapEditor({ area, initialSpots, initialAnchors }: Props) {
+export default function MapEditor({ area, initialSpots, initialAnchors, labelCatalog }: Props) {
   const [mode, setMode] = useState<Mode>('spot');
   const [spots, setSpots] = useState<Spot[]>(initialSpots);
   const [anchors, setAnchors] = useState<AnchorPoint[]>(initialAnchors);
@@ -125,6 +121,9 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
   // QR モーダルで表示中のアンカー。null のときは非表示。
   const [qrTargetAnchor, setQrTargetAnchor] = useState<AnchorPoint | null>(null);
 
+  // 「ラベル順」で、付いている文字のまま定番の順番を引くための補助
+  const catalogIndex = useMemo(() => createLabelIndex(labelCatalog), [labelCatalog]);
+
   // 登録済みスポット一覧の表示順（一覧のみ。マップ上のピン描画順には影響しない）。
   const sortedSpots = useMemo(() => {
     const list = [...spots];
@@ -138,7 +137,9 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
         // 自由ラベルのみのスポットは代表順位 Infinity で末尾に寄る。
         return list.sort(
           (a, b) =>
-            representativeLabelOrder(a.labels) - representativeLabelOrder(b.labels) ||
+            // 両方とも Infinity だと差は NaN になり、|| の右の名前順に進む
+            representativeLabelOrder(a.labels, catalogIndex) -
+              representativeLabelOrder(b.labels, catalogIndex) ||
             a.name.localeCompare(b.name, 'ja')
         );
       case 'unset-first':
@@ -152,7 +153,7 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
       default:
         return list.sort((a, b) => a.createdAt - b.createdAt);
     }
-  }, [spots, spotSort]);
+  }, [spots, spotSort, catalogIndex]);
 
   // 名前フィルタ適用後の表示リスト（E）。並び替え結果に対して name 部分一致で絞り込む。
   // 表示専用。マップのピン描画は従来どおり全 spots を使うため非影響。
@@ -580,6 +581,7 @@ export default function MapEditor({ area, initialSpots, initialAnchors }: Props)
             pending={pendingPos}
             editingName={editingSpotId ? spots.find((s) => s.id === editingSpotId)?.name ?? null : null}
             domain={area.domain}
+            labelCatalog={labelCatalog}
           />
         ) : (
           <AnchorForm
@@ -893,6 +895,7 @@ function SpotForm({
   editingName,
   nameRef,
   domain,
+  labelCatalog,
 }: {
   value: SpotFormState;
   onChange: (v: SpotFormState) => void;
@@ -905,6 +908,8 @@ function SpotForm({
   nameRef?: React.RefObject<HTMLInputElement>;
   // ラベル入力 UI の「施設タイプ別」タブの絞り込みに使う（Area.domain）。未設定なら全施設タイプ分を表示。
   domain?: Area['domain'];
+  // 定番のラベルの一覧。ラベル入力 UI にそのまま渡す。
+  labelCatalog: readonly SpotLabelDefinition[];
 }) {
   const isEdit = !!editingName;
   // 単行入力での Enter キー送信（保存ボタンを SpotForm 外へ出した分の代替）。
@@ -954,6 +959,7 @@ function SpotForm({
         <LabelInput
           value={value.labels}
           onChange={(next) => onChange({ ...value, labels: next })}
+          labelCatalog={labelCatalog}
           domain={domain}
           disabled={disabled}
         />

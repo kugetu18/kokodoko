@@ -490,6 +490,17 @@ describe('chatControl', () => {
   });
 });
 
+// 足した定番のラベルの文書の memory 実装だけの性質（初期データの扱い）。
+describe('labelCatalog', () => {
+  it('初期データは複製して持ち（渡した後に書き換えても保存値は変わらない）、省略すると文書なし', async () => {
+    const seed = { items: [{ id: 'a' }], updatedAt: 1 };
+    const repos = createMemoryRepositories({ labelCatalog: seed });
+    seed.items[0].id = '書き換え';
+    expect(await repos.labelCatalog.get()).toEqual({ items: [{ id: 'a' }], updatedAt: 1 });
+    expect(await createMemoryRepositories().labelCatalog.get()).toBeNull();
+  });
+});
+
 describe('id の無いレコード', () => {
   const MESSAGE = 'memory repository: record has no id';
 

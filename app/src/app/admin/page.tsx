@@ -1,7 +1,8 @@
 /**
- * 管理画面トップ：エリア一覧 + 新規エリア作成 + QR の一覧・ナレッジ画面リンク。
+ * 管理画面トップ：エリア一覧 + 新規エリア作成 + QR の一覧・ナレッジ・定番のラベルなどの画面へのリンク。
  */
 import Link from 'next/link';
+import { LABELS_PATH } from '@/lib/adminPaths';
 import { getRepositories } from '@/lib/data';
 import type { Area } from '@/lib/types';
 import AreaListActions from './AreaListActions';
@@ -50,6 +51,12 @@ export default async function AdminHome() {
             className="text-sm text-blue-600 hover:underline whitespace-nowrap"
           >
             全エリア共通のナレッジ →
+          </Link>
+          <Link
+            href={LABELS_PATH}
+            className="text-sm text-blue-600 hover:underline whitespace-nowrap"
+          >
+            定番のラベル →
           </Link>
         </div>
       </div>

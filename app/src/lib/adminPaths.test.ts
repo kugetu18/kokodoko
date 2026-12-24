@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AREA_SPOTS_SECTION_ID, areaSpotsPath } from './adminPaths';
+import { addLabelPath, AREA_SPOTS_SECTION_ID, areaSpotsPath, LABEL_NAME_PARAM, LABELS_PATH } from './adminPaths';
 
 describe('areaSpotsPath', () => {
   it('エリアの編集画面のスポットの節への URL を返す', () => {
@@ -15,5 +15,20 @@ describe('areaSpotsPath', () => {
     const path = areaSpotsPath('a/b?c#d');
     expect(path).toBe('/admin/areas/a%2Fb%3Fc%23d#spots');
     expect(path.split('#')).toHaveLength(2);
+  });
+});
+
+describe('addLabelPath', () => {
+  it('定番のラベルの画面への URL に、フォームに入れておく名前を付ける', () => {
+    const url = new URL(addLabelPath('夜の写真映え'), 'http://localhost');
+    expect(url.pathname).toBe(LABELS_PATH);
+    expect(url.searchParams.get(LABEL_NAME_PARAM)).toBe('夜の写真映え');
+  });
+
+  it('URL で特別な意味を持つ文字が入った名前も、そのまま受け取れる', () => {
+    const name = 'A&B=C #1 +50%';
+    const url = new URL(addLabelPath(name), 'http://localhost');
+    expect([...url.searchParams]).toEqual([[LABEL_NAME_PARAM, name]]);
+    expect(url.hash).toBe('');
   });
 });

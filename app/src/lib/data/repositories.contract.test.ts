@@ -28,7 +28,15 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { GLOBAL_AREA_ID } from '@/lib/areaKnowledge';
 import type { KnowledgeIndexRecord, KnowledgeIndexStore } from '@/lib/search/types';
 import { createMemoryKnowledgeIndexStore } from '@/lib/search/testing/memoryKnowledgeIndexStore';
+import { MAX_ADDED_LABELS } from '@/lib/adminLimits';
 import { tryAdmitChat } from '@/lib/chatControl/operations';
+import type { AddedLabel } from '@/lib/labelCatalog';
+import {
+  addCatalogLabel,
+  BrokenLabelCatalogError,
+  removeCatalogLabel,
+  updateCatalogLabel,
+} from '@/lib/labelCatalogOperations';
 import type { AnchorPoint, Area, KnowledgeDoc, Spot } from '@/lib/types';
 import { createFirestoreRepositories } from './firestoreRepositories';
 import { createMemoryRepositories } from './memory';
@@ -36,6 +44,8 @@ import {
   NotFoundError,
   type ChatControlRecord,
   type ChatControlRepository,
+  type LabelCatalogRepository,
+  type RawAddedLabelsRecord,
   type RawChatControlRecord,
   type RawVisitorUsageRecord,
   type VisitorUsageTarget,
@@ -1651,6 +1661,244 @@ function createMemoryChatControlHarness(
 }
 
 // ---------------------------------------------------------------------------
+// 足した定番のラベルの保存先の共通試験
+// ---------------------------------------------------------------------------
+
+/** 試験ごとに新しい状態で作る、足したラベルの保存先と生データの出入り口。 */
+interface LabelCatalogHarness {
+  repo: LabelCatalogRepository;
+  /** 保存されている生の文書。無ければ undefined。 */
+  raw(): Promise<RawRecord | undefined>;
+}
+
+/** 足したラベルの保存先の共通試験を、setup が返す実装に対して登録する。initial は最初に置く生の文書。 */
+export function describeLabelCatalogContract(
+  label: string,
+  setup: (initial?: RawAddedLabelsRecord) => LabelCatalogHarness,
+): void {
+  // 実装ごとに 1 つの describe を作る。
+  describe(`LabelCatalogRepository の共通試験: ${label}`, () => {
+    // 操作の「今」と、それより前に足した項目の時刻。
+    const NOW = 2_000;
+    const BEFORE = 1_000;
+    /** 保存済みのラベル 1 個。 */
+    const stored = (id: string, value: string, extra: Partial<AddedLabel> = {}): AddedLabel => ({
+      id,
+      value,
+      layer: 'equipment',
+      createdAt: BEFORE,
+      ...extra,
+    });
+    /** 保存済みの文書。 */
+    const docOf = (...items: AddedLabel[]) => ({ items, updatedAt: BEFORE });
+    /** n 個の、互いに違う語のラベル。 */
+    const many = (n: number) => Array.from({ length: n }, (_, i) => stored(`label_${i}`, `足した語${i}`));
+    /** 保存されている一覧の、名前だけの並び。 */
+    const valuesOf = async (h: LabelCatalogHarness) =>
+      ((await h.raw())?.items as AddedLabel[]).map((item) => item.value);
+
+    // ---- 読み書きの約束 ----
+
+    it('文書が無ければ get は null。transact は null で呼ばれ、write が無ければ文書を作らない', async () => {
+      const h = setup();
+      expect(await h.repo.get()).toBeNull();
+      // change は null を受け取り、result がそのまま transact の戻り値になる。
+      const seen: unknown[] = [];
+      const result = await h.repo.transact((current) => {
+        seen.push(current);
+        return { result: 'r' };
+      });
+      expect(result).toBe('r');
+      expect(seen).toEqual([null]);
+      expect(await h.raw()).toBeUndefined();
+    });
+
+    it('write の items は丸ごと置き換わり（空の配列も書ける）、ほかの項目は残る', async () => {
+      const h = setup({ ...docOf(stored('a', '甲'), stored('b', '乙')), note: '手で足した項目' });
+      await h.repo.transact(() => ({ write: { items: [stored('b', '乙')], updatedAt: NOW }, result: null }));
+      expect(await h.raw()).toEqual({ items: [stored('b', '乙')], updatedAt: NOW, note: '手で足した項目' });
+      // 最後の 1 個を消したとき。
+      await h.repo.transact(() => ({ write: { items: [], updatedAt: NOW }, result: null }));
+      expect(await h.raw()).toEqual({ items: [], updatedAt: NOW, note: '手で足した項目' });
+    });
+
+    it('形のおかしい値も、正規化せずに生のまま返す', async () => {
+      const malformed = { items: 'x', updatedAt: null };
+      const h = setup(malformed);
+      expect(await h.repo.get()).toEqual(malformed);
+      expect(await h.repo.transact((current) => ({ result: current }))).toEqual(malformed);
+    });
+
+    it('返された値や current・write を書き換えても、保存値は変わらない', async () => {
+      const h = setup(docOf(stored('a', '甲')));
+      // get の戻り値と、change に渡された current の、配列の中身を書き換える。
+      ((await h.repo.get())?.items as AddedLabel[])[0].value = '書き換え';
+      await h.repo.transact((current) => {
+        (current?.items as AddedLabel[])[0].value = '書き換え';
+        return { result: null };
+      });
+      expect(await h.raw()).toEqual(docOf(stored('a', '甲')));
+      // 渡した write を、保存の後で書き換える。
+      const write = docOf(stored('b', '乙'));
+      await h.repo.transact(() => ({ write, result: null }));
+      write.items[0].value = '書き換え';
+      expect(await h.raw()).toEqual(docOf(stored('b', '乙')));
+    });
+
+    it('change が投げたら何も書かずに例外を出し、次の transact は普通に動く', async () => {
+      const h = setup(docOf(stored('a', '甲')));
+      await expect(
+        h.repo.transact(() => {
+          throw new Error('boom');
+        }),
+      ).rejects.toThrow('boom');
+      expect(await h.raw()).toEqual(docOf(stored('a', '甲')));
+      // 例外の後も詰まらずに次のトランザクションが通る。
+      await h.repo.transact(() => ({ write: docOf(), result: null }));
+      expect(await h.raw()).toEqual(docOf());
+    });
+
+    // ---- 足す・直す・消すの操作とつないだとき ----
+
+    it('文書が無いところから足し、直し、消せる。任意の項目が無くても保存できる', async () => {
+      const h = setup();
+      // 施設タイプも説明も無いラベル。
+      const added = await addCatalogLabel(h.repo, { value: '甲', layer: 'equipment' }, NOW);
+      if (!added.ok) throw new Error(added.error);
+      const { id } = added.label;
+      expect(await h.raw()).toEqual({ items: [{ id, value: '甲', layer: 'equipment', createdAt: NOW }], updatedAt: NOW });
+      // 任意の項目を付ける。
+      await updateCatalogLabel(h.repo, id, { layer: 'domain', domain: 'zoo', description: '説明' }, NOW + 1);
+      expect(await h.raw()).toEqual({
+        items: [{ id, value: '甲', layer: 'domain', domain: 'zoo', description: '説明', createdAt: NOW }],
+        updatedAt: NOW + 1,
+      });
+      // 任意の項目を消すと、キーごと無くなる。
+      await updateCatalogLabel(h.repo, id, { layer: 'audience', description: null }, NOW + 2);
+      const [item] = (await h.raw())?.items as RawRecord[];
+      expect(Object.keys(item).sort()).toEqual(['createdAt', 'id', 'layer', 'value']);
+      // 消すと空の一覧が残る。
+      await removeCatalogLabel(h.repo, id, NOW + 3);
+      expect(await h.raw()).toEqual({ items: [], updatedAt: NOW + 3 });
+    });
+
+    // 崩れた文書。どれも、足す・直す・消すを止める。
+    it.each<[string, RawAddedLabelsRecord, string]>([
+      ['崩れた項目が 1 個ある', { items: [stored('a', '甲'), { id: 'b', value: 5, note: 'x' }], updatedAt: BEFORE }, 'invalid_item'],
+      ['id が重なる', docOf(stored('a', '甲'), stored('a', '乙')), 'invalid_item'],
+      ['items が配列でない', { items: { 0: stored('a', '甲') }, updatedAt: BEFORE }, 'items_not_array'],
+      ['items が無い', { updatedAt: BEFORE }, 'items_not_array'],
+    ])('%s とき、足す・直す・消すはどれも失敗し、保存した文書は 1 文字も変わらない', async (_label, broken, reason) => {
+      const h = setup(broken);
+      // 項目の順番も含めて比べるため、文字列にして控える。
+      const before = JSON.stringify(await h.raw());
+      const operations = [
+        () => addCatalogLabel(h.repo, { value: '丙', layer: 'equipment' }, NOW),
+        () => updateCatalogLabel(h.repo, 'a', { layer: 'audience' }, NOW),
+        () => removeCatalogLabel(h.repo, 'a', NOW),
+      ];
+      for (const operation of operations) {
+        const error = await caught(operation());
+        expect(error).toBeInstanceOf(BrokenLabelCatalogError);
+        expect(error).toMatchObject({ reason });
+        expect(JSON.stringify(await h.raw())).toBe(before);
+      }
+    });
+
+    // ---- 同時に書く ----
+
+    it('違う語を同時に 2 つ足すと、両方残る', async () => {
+      const h = setup();
+      const results = await Promise.all([
+        addCatalogLabel(h.repo, { value: '甲', layer: 'equipment' }, NOW),
+        addCatalogLabel(h.repo, { value: '乙', layer: 'audience' }, NOW),
+      ]);
+      expect(results.map((r) => r.ok)).toEqual([true, true]);
+      expect((await valuesOf(h)).sort()).toEqual(['乙', '甲'].sort());
+    });
+
+    it('同じ語（書き方だけが違う）を同時に 2 つ足すと、1 つだけ成功する', async () => {
+      const h = setup();
+      const results = await Promise.all([
+        addCatalogLabel(h.repo, { value: 'ＶＲ', layer: 'equipment' }, NOW),
+        addCatalogLabel(h.repo, { value: 'vr', layer: 'equipment' }, NOW),
+      ]);
+      expect(results.filter((r) => r.ok)).toHaveLength(1);
+      expect(results.filter((r) => !r.ok && r.reason === 'duplicate')).toHaveLength(1);
+      expect(await valuesOf(h)).toHaveLength(1);
+    });
+
+    it('上限の 1 つ手前で同時に 2 つ足すと、1 つだけ成功し、上限を超えない', async () => {
+      const h = setup(docOf(...many(MAX_ADDED_LABELS - 1)));
+      const results = await Promise.all([
+        addCatalogLabel(h.repo, { value: '甲', layer: 'equipment' }, NOW),
+        addCatalogLabel(h.repo, { value: '乙', layer: 'equipment' }, NOW),
+      ]);
+      expect(results.filter((r) => r.ok)).toHaveLength(1);
+      expect(results.filter((r) => !r.ok && r.reason === 'limit')).toHaveLength(1);
+      expect(await valuesOf(h)).toHaveLength(MAX_ADDED_LABELS);
+    });
+
+    it('同じ項目のタブと説明を同時に直すと、両方の変更が残る', async () => {
+      const h = setup(docOf(stored('a', '甲')));
+      const results = await Promise.all([
+        updateCatalogLabel(h.repo, 'a', { layer: 'domain', domain: 'zoo' }, NOW),
+        updateCatalogLabel(h.repo, 'a', { description: '新しい説明' }, NOW),
+      ]);
+      expect(results.map((r) => r.ok)).toEqual([true, true]);
+      expect((await h.raw())?.items).toEqual([
+        stored('a', '甲', { layer: 'domain', domain: 'zoo', description: '新しい説明' }),
+      ]);
+    });
+
+    it('同じ項目を同時に直して組み合わせが合わなくなる方は、相手の変更の後の完成形で断る', async () => {
+      const h = setup(docOf(stored('a', '甲', { layer: 'domain', domain: 'zoo' })));
+      // 施設タイプ別から移す変更と、施設タイプだけを変える変更。片方だけなら、どちらも正しい。
+      const [moved, domainOnly] = await Promise.all([
+        updateCatalogLabel(h.repo, 'a', { layer: 'audience' }, NOW),
+        updateCatalogLabel(h.repo, 'a', { domain: 'shrine' }, NOW),
+      ]);
+      expect(moved.ok).toBe(true);
+      expect(domainOnly).toMatchObject({ ok: false, reason: 'invalid_input' });
+      expect((await h.raw())?.items).toEqual([stored('a', '甲', { layer: 'audience' })]);
+    });
+
+    // 直す方と消す方の、どちらが先に始まるかで結果が分かれる。どちらでも、消した項目は残らない。
+    it.each([
+      { order: '直す方が先', names: ['update', 'remove'], second: { ok: true } },
+      { order: '消す方が先', names: ['remove', 'update'], second: { ok: false, reason: 'not_found' } },
+    ] as const)('同じ項目を同時に直して消すと、消した項目は復活しない（$order）', async ({ names, second }) => {
+      const h = setup(docOf(stored('a', '甲'), stored('b', '乙')));
+      const operations = {
+        update: () => updateCatalogLabel(h.repo, 'a', { description: '新しい説明' }, NOW),
+        remove: () => removeCatalogLabel(h.repo, 'a', NOW),
+      };
+      const results = await Promise.all(names.map((name) => operations[name]()));
+      expect(results[0].ok).toBe(true);
+      expect(results[1]).toMatchObject(second);
+      expect((await h.raw())?.items).toEqual([stored('b', '乙')]);
+    });
+  });
+}
+
+/** 偽の DB を使う Firestore 実装から、足したラベルの保存先を取り出す。initial は文書の位置に直接置く。 */
+function createFirestoreLabelCatalogHarness(initial?: RawAddedLabelsRecord): LabelCatalogHarness {
+  const { db, store } = createFakeFirestore();
+  const path = `${FIRESTORE_ROOT}/labelCatalog/current`;
+  if (initial) store.set(path, structuredClone(initial));
+  return {
+    repo: createFirestoreRepositories(db).labelCatalog,
+    raw: async () => structuredClone(store.get(path)),
+  };
+}
+
+/** memory 実装から、足したラベルの保存先を取り出す。get は保存値を正規化せずに複製して返すので、生データの読み口に使える。 */
+function createMemoryLabelCatalogHarness(initial?: RawAddedLabelsRecord): LabelCatalogHarness {
+  const repo = createMemoryRepositories({ labelCatalog: initial }).labelCatalog;
+  return { repo, raw: async () => (await repo.get()) ?? undefined };
+}
+
+// ---------------------------------------------------------------------------
 // 各実装での実行
 // ---------------------------------------------------------------------------
 
@@ -1666,3 +1914,7 @@ describeKnowledgeIndexStoreContract('search/testing の memory', () => createMem
 // チャットの切り替えの保存先は、memory と Firestore（偽の DB）の両方に当てる。
 describeChatControlContract('memory', createMemoryChatControlHarness);
 describeChatControlContract('Firestore（偽の DB）', createFirestoreChatControlHarness);
+
+// 足した定番のラベルの保存先も、memory と Firestore（偽の DB）の両方に当てる。
+describeLabelCatalogContract('memory', createMemoryLabelCatalogHarness);
+describeLabelCatalogContract('Firestore（偽の DB）', createFirestoreLabelCatalogHarness);

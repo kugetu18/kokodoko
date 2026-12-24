@@ -6,6 +6,7 @@ import type {
   Spot,
   SpotLabelDomain,
 } from '@/lib/types';
+import type { AddedLabelsDocument } from '@/lib/labelCatalog';
 import type { KnowledgeIndexRecord, KnowledgeIndexStore } from '@/lib/search/types';
 
 /** update / incrementSpotsRevision で対象が存在しない場合に投げる。 */
@@ -206,6 +207,32 @@ export interface ChatControlRepository {
   ): Promise<T>;
 }
 
+/**
+ * 管理画面で足した定番のラベルの、保存されている生の文書。手で直された場合などに形が崩れていることがあるため、
+ * 値は unknown として読む（読み方の決まりは lib/labelCatalog.ts が持つ）。
+ */
+export type RawAddedLabelsRecord = Record<string, unknown>;
+
+/** 足したラベルの transact の change が返す値。result をそのまま transact の戻り値にする。 */
+export interface LabelCatalogChange<T> {
+  /** 次に保存する一覧の全体と更新日時。items は丸ごと置き換わる。省略したときは何も書かない（文書も作らない）。 */
+  write?: AddedLabelsDocument;
+  result: T;
+}
+
+/** 管理画面で足した定番のラベルの文書（全エリア共通で 1 つだけ）の保存先。 */
+export interface LabelCatalogRepository {
+  /** 無ければ null。正規化しない生の値の複製を返す。 */
+  get(): Promise<RawAddedLabelsRecord | null>;
+  /**
+   * 文書を読み（無ければ null）、change が write を返したときだけ書く。読みと書きの間に他の書き込みは入らない。
+   * Firestore 実装では競合のたびに change が呼び直される（最初の 1 回を含めて最大 5 回）ため、
+   * change は同期の純粋な関数にする（ログを出したり、番号や時刻を作ったりしない）。
+   * 読み書きに失敗したとき・change が投げたときは何も書かずに例外を投げる。
+   */
+  transact<T>(change: (current: RawAddedLabelsRecord | null) => LabelCatalogChange<T>): Promise<T>;
+}
+
 export interface Repositories {
   areas: AreaRepository;
   spots: SpotRepository;
@@ -213,4 +240,5 @@ export interface Repositories {
   knowledgeDocs: KnowledgeDocRepository;
   knowledgeIndex: KnowledgeIndexRepository;
   chatControl: ChatControlRepository;
+  labelCatalog: LabelCatalogRepository;
 }

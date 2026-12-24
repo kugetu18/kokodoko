@@ -6,7 +6,7 @@
  * どの関数も例外を投げず、結果（ok / error）を返す。error は利用者（管理者）に返してよい文言。
  */
 import { NextResponse } from 'next/server';
-import { MAX_URL_CHARS } from '@/lib/adminLimits';
+import { MAX_LABEL_CHARS, MAX_URL_CHARS } from '@/lib/adminLimits';
 import { isValidAreaId, readChatBody } from '@/lib/chat/request';
 import { normalizeLabelInputs, type Position } from '@/lib/types';
 
@@ -14,8 +14,8 @@ import { normalizeLabelInputs, type Position } from '@/lib/types';
 export const MAX_NAME_CHARS = 100;
 /** スポットの説明の最大文字数。 */
 export const MAX_DESCRIPTION_CHARS = 2_000;
-/** ラベル 1 個の最大文字数（trim の後）。 */
-export const MAX_LABEL_CHARS = 30;
+/** ラベル 1 個の最大文字数（trim の後）。管理画面の入力欄の上限と同じ値を使うため、定義は adminLimits.ts にある。 */
+export { MAX_LABEL_CHARS };
 /** 1 つのスポットに付けられるラベルの最大個数（重複を除いた後）。 */
 export const MAX_LABELS = 20;
 /** エリアの「該当なしのときの案内文」の最大文字数。管理画面の入力欄の上限（200 文字）と同じにする。 */
